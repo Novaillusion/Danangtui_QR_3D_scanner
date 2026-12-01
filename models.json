@@ -54,6 +54,33 @@
         "environment": 0.25,
         "shadow": 1.0
       }
+    },
+    "bien-f-1": {
+      "name": "Bien F 1",
+      "video": "models/bien-f-1.mp4",
+      "target": "models/bien-f-1-target.jpg",
+      "scale": 1.0,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "type": "video",
+      "chromaKey": {
+        "enabled": true,
+        "color": "#24ff00",
+        "similarity": 0.3,
+        "smoothness": 0.105,
+        "spill": 0.1
+      },
+      "videoPlacement": "flat",
+      "loop": true,
+      "sound": false
     }
   }
 }
