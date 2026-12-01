@@ -29,6 +29,28 @@ Browser-based AR: point your phone at any QR code and a 3D model appears standin
 3. Commit and push. Then open **[qr.html](https://novaillusion.github.io/Danangtui_QR_3D_scanner/qr.html)**
    to print or download the QR code for each model.
 
+### Videos and trigger pictures
+An entry can show a **video** instead of a 3D model, and can also be triggered by a **picture**
+(poster, painting, photo) instead of only its QR code:
+```json
+"intro": {
+  "name": "Intro video",
+  "type": "video",
+  "video": "models/intro.mp4",
+  "target": "models/intro-target.jpg",
+  "videoPlacement": "flat",
+  "loop": true,
+  "sound": false,
+  "chromaKey": { "enabled": true, "color": "#00ff00", "similarity": 0.4, "smoothness": 0.08, "spill": 0.1 }
+}
+```
+- `videoPlacement`: `"flat"` (lying on the picture/code, 1 picture-width wide) or `"upright"` (standing on it).
+- `chromaKey` makes the green-screen colour transparent (see `chroma.js`).
+- `target` works for 3D models too. The picture is recognised by `imagetarget.js` (in `worker.js`), then
+  followed every frame by `tracker.js`. Detailed, high-contrast pictures work best; the picture should
+  fill at least about a quarter of the screen width.
+- The PC uploader sets all of this up (Content tab → Type: Video, Trigger picture; Video tab → green screen).
+
 Each QR code contains `https://novaillusion.github.io/Danangtui_QR_3D_scanner/?m=<key>`.
 To remove a model, delete its entry; its old printed codes then show nothing.
 

@@ -13,6 +13,14 @@ const DEFAULT_SITE := "https://novaillusion.github.io/Danangtui_QR_3D_scanner/"
 const MAX_UPLOAD_MB := 50.0
 const MODEL_EXTS := ["glb", "fbx"]
 const IMAGE_EXTS := ["png", "jpg", "jpeg", "webp"]
+const VIDEO_EXTS := ["mp4", "webm", "mov", "m4v"]
+## Same defaults as the website (chroma.js → DEFAULT_CHROMA).
+const DEFAULT_CHROMA := {"enabled": false, "color": "#00ff00", "similarity": 0.4, "smoothness": 0.08, "spill": 0.1}
+const PreviewServer = preload("res://preview_server.gd")
+const TAB_CONTENT := 0
+const TAB_LIGHTING := 2
+const TAB_MATERIAL := 3
+const TAB_VIDEO := 4
 const ALL_MATS := "*"
 
 ## Same defaults as the website (index.html → DEFAULT_LIGHTING).
@@ -37,6 +45,15 @@ var mat_refs := {}          # material name -> Array of preview materials (dupli
 var mat_orig := {}          # material name -> original values
 var tex_cache := {}         # "local:<path>" or repo path -> Texture2D
 var light_dirty := false    # lighting differs from the defaults
+
+# video / trigger picture state
+var content_type := "model"      # "model" or "video"
+var picked_video := ""           # local video chosen for upload
+var picked_target := ""          # local trigger picture chosen for upload
+var target_removed := false      # the user removed the entry's trigger picture
+var target_tex: Texture2D        # trigger picture shown on the ground of the preview
+var video_aspect := 9.0 / 16.0   # reported by the browser preview
+var preview_server = null        # local web server for the browser video preview
 
 # --- UI ---
 var model_list: ItemList
@@ -67,6 +84,19 @@ var s_repo: LineEdit
 var s_branch: LineEdit
 var s_token: LineEdit
 var s_site: LineEdit
+var content_select: OptionButton
+var model_rows: Array = []       # inspector rows only shown for 3D models
+var video_rows: Array = []       # inspector rows only shown for videos
+var video_label: Label
+var target_label: Label
+var target_thumb: TextureRect
+var video_dialog: FileDialog
+var target_dialog: FileDialog
+var place_select: OptionButton
+var loop_check: CheckBox
+var sound_check: CheckBox
+var key_check: CheckBox
+var chroma_ui := {}              # color / similarity / smoothness / spill controls
 
 # --- 3D preview ---
 var viewport: SubViewport
@@ -74,6 +104,10 @@ var env: Environment
 var sun: DirectionalLight3D
 var shadow_mat: StandardMaterial3D
 var sky_mat: ProceduralSkyMaterial
+var ground_mesh: PlaneMesh       # the QR code / trigger picture under the content
+var ground_mat: StandardMaterial3D
+var paper_mesh: PlaneMesh
+var fake_qr_tex: ImageTexture
 var pivot: Node3D
 var cam: Camera3D
 var wrap: Node3D            # user transform (same as the website's wrap group)
@@ -188,6 +222,7 @@ func _build_ui() -> void:
 	_build_transform_tab()
 	_build_lighting_tab()
 	_build_material_tab()
+	_build_video_tab()
 
 	var brow := HBoxContainer.new()
 	brow.add_theme_constant_override("separation", 6)
@@ -232,14 +267,47 @@ func _tab(title: String) -> GridContainer:
 
 
 func _build_model_tab() -> void:
-	var grid := _tab("Model")
+	var grid := _tab("Content")
+	content_select = OptionButton.new()
+	content_select.add_item("3D model")
+	content_select.add_item("Video")
+	content_select.item_selected.connect(func(i): _set_content_type("video" if i == 1 else "model", true))
+	_row(grid, "Type", content_select)
+
 	var file_row := HBoxContainer.new()
 	file_label = Label.new()
 	file_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	file_label.clip_text = true
 	file_row.add_child(file_label)
 	file_row.add_child(_button("Choose file…", func(): file_dialog.popup_centered_ratio(0.7)))
-	_row(grid, "Model file", file_row)
+	model_rows.append(_row(grid, "Model file", file_row))
+	model_rows.append(file_row)
+
+	var video_row := HBoxContainer.new()
+	video_label = Label.new()
+	video_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	video_label.clip_text = true
+	video_row.add_child(video_label)
+	video_row.add_child(_button("Choose video…", func(): video_dialog.popup_centered_ratio(0.7)))
+	video_rows.append(_row(grid, "Video file", video_row))
+	video_rows.append(video_row)
+
+	var target_box := VBoxContainer.new()
+	var target_line := HBoxContainer.new()
+	target_label = Label.new()
+	target_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	target_label.clip_text = true
+	target_line.add_child(target_label)
+	target_line.add_child(_button("Choose…", func(): target_dialog.popup_centered_ratio(0.7)))
+	target_line.add_child(_button("Remove", _remove_target))
+	target_box.add_child(target_line)
+	target_thumb = TextureRect.new()
+	target_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	target_thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	target_thumb.custom_minimum_size = Vector2(0, 110)
+	target_thumb.visible = false
+	target_box.add_child(target_thumb)
+	_row(grid, "Trigger picture", target_box)
 
 	name_edit = LineEdit.new()
 	name_edit.placeholder_text = "e.g. Dragon"
@@ -254,14 +322,34 @@ func _build_model_tab() -> void:
 	anim_edit = LineEdit.new()
 	anim_edit.placeholder_text = "empty = first animation, or a name/number"
 	anim_edit.text_changed.connect(func(_t): _play_animation())
-	_row(grid, "Animation", anim_edit)
+	model_rows.append(_row(grid, "Animation", anim_edit))
+	model_rows.append(anim_edit)
 
 	var note := Label.new()
 	note.text = "Formats: .glb (best) or .fbx. For .fbx, embed textures when exporting."
 	note.modulate = Color(1, 1, 1, 0.6)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	grid.add_child(Control.new())
+	var spacer := Control.new()
+	grid.add_child(spacer)
 	grid.add_child(note)
+	model_rows.append_array([spacer, note])
+
+	var vnote := Label.new()
+	vnote.text = "Video: .mp4 (H.264) works on all phones. 720p and under ~30 MB loads quickly. Green-screen settings are in the Video tab."
+	vnote.modulate = Color(1, 1, 1, 0.6)
+	vnote.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var vspacer := Control.new()
+	grid.add_child(vspacer)
+	grid.add_child(vnote)
+	video_rows.append_array([vspacer, vnote])
+
+	var tnote := Label.new()
+	tnote.text = "Trigger picture (optional): the content also appears when the camera sees this picture – a poster, painting or photo. " \
+		+ "Pictures with lots of detail and contrast work best; plain or repetitive ones are hard to recognise. Its QR code keeps working too."
+	tnote.modulate = Color(1, 1, 1, 0.6)
+	tnote.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	grid.add_child(Control.new())
+	grid.add_child(tnote)
 
 
 func _build_transform_tab() -> void:
@@ -342,7 +430,93 @@ func _build_material_tab() -> void:
 	grid.add_child(note)
 
 
+func _build_video_tab() -> void:
+	var grid := _tab("Video")
+	place_select = OptionButton.new()
+	place_select.add_item("Lying on the picture / code")
+	place_select.add_item("Standing upright on it")
+	place_select.item_selected.connect(func(_i): _update_video_preview())
+	_row(grid, "Placement", place_select)
+	loop_check = CheckBox.new()
+	loop_check.text = "Loop the video"
+	loop_check.button_pressed = true
+	_row(grid, "", loop_check)
+	sound_check = CheckBox.new()
+	sound_check.text = "Has sound (viewers tap “Sound on”)"
+	_row(grid, "", sound_check)
+
+	key_check = CheckBox.new()
+	key_check.text = "Make the background colour transparent"
+	_row(grid, "Green screen", key_check)
+	chroma_ui["color"] = _color(grid, "Key colour", Color("#00ff00"), func(_c): key_check.button_pressed = true)
+	chroma_ui["similarity"] = _num(grid, "Similarity", 0.0, 1.0, 0.01, 0.4, func(_v): pass)
+	chroma_ui["smoothness"] = _num(grid, "Edge softness", 0.0, 0.5, 0.005, 0.08, func(_v): pass)
+	chroma_ui["spill"] = _num(grid, "Spill removal", 0.0, 0.5, 0.005, 0.1, func(_v): pass)
+	grid.add_child(Control.new())
+	grid.add_child(_button("Open live preview in browser", _open_video_preview))
+	var note := Label.new()
+	note.text = "Godot can't play videos, so the live preview opens in your web browser and updates as you change settings here. " \
+		+ "Click the green background in the preview to pick the key colour. Raise Similarity until the background disappears; " \
+		+ "raise Edge softness for smoother edges; Spill removal takes the green tint off hair and edges."
+	note.modulate = Color(1, 1, 1, 0.6)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	grid.add_child(Control.new())
+	grid.add_child(note)
+
+
+func _chroma_values() -> Dictionary:
+	return {
+		"enabled": key_check.button_pressed,
+		"color": _hex(chroma_ui["color"].color),
+		"similarity": snappedf(chroma_ui["similarity"].value, 0.001),
+		"smoothness": snappedf(chroma_ui["smoothness"].value, 0.001),
+		"spill": snappedf(chroma_ui["spill"].value, 0.001),
+	}
+
+
+func _set_content_type(t: String, refresh_preview: bool) -> void:
+	content_type = t
+	content_select.select(1 if t == "video" else 0)
+	for c in model_rows:
+		c.visible = t == "model"
+	for c in video_rows:
+		c.visible = t == "video"
+	tabs.set_tab_hidden(TAB_VIDEO, t != "video")
+	tabs.set_tab_hidden(TAB_MATERIAL, t == "video")
+	tabs.set_tab_hidden(TAB_LIGHTING, t == "video")   # videos are shown as filmed, without 3D lighting
+	if tabs.is_tab_hidden(tabs.current_tab):
+		tabs.current_tab = TAB_CONTENT
+	if not refresh_preview:
+		return
+	if t == "video":
+		_update_video_preview()
+	elif picked_path != "":
+		_show_model_bytes(FileAccess.get_file_as_bytes(picked_path), picked_path.get_extension().to_lower(), picked_path.get_base_dir())
+	elif selected_key != "" and str(models.get(selected_key, {}).get("type", "")) != "video":
+		_preview_remote(models[selected_key])
+	else:
+		_clear_preview()
+
+
 func _build_dialogs() -> void:
+	video_dialog = FileDialog.new()
+	video_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	video_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	video_dialog.filters = PackedStringArray(["*.mp4, *.webm, *.mov, *.m4v ; Videos"])
+	video_dialog.use_native_dialog = true
+	video_dialog.title = "Choose a video"
+	video_dialog.file_selected.connect(_on_video_picked)
+	add_child(video_dialog)
+
+	target_dialog = FileDialog.new()
+	target_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	target_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	target_dialog.filters = PackedStringArray(["*.jpg, *.jpeg, *.png, *.webp ; Images"])
+	target_dialog.use_native_dialog = true
+	target_dialog.title = "Choose the trigger picture"
+	target_dialog.file_selected.connect(_on_target_picked)
+	add_child(target_dialog)
+
 	file_dialog = FileDialog.new()
 	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	file_dialog.access = FileDialog.ACCESS_FILESYSTEM
@@ -428,12 +602,13 @@ func _button(t: String, cb: Callable) -> Button:
 	return b
 
 
-func _row(grid: GridContainer, label_text: String, control: Control) -> void:
+func _row(grid: GridContainer, label_text: String, control: Control) -> Label:
 	var l := Label.new()
 	l.text = label_text
 	grid.add_child(l)
 	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_child(control)
+	return l
 
 
 ## Slider + number box. Returns the SpinBox; cb(value) is called only when the user changes it.
@@ -590,7 +765,7 @@ func _new_model() -> void:
 	picked_path = ""
 	key_touched = false
 	model_list.deselect_all()
-	form_title.text = "New model"
+	form_title.text = "New content"
 	file_label.text = "No file chosen – click Choose file… or drop a .glb/.fbx here"
 	name_edit.text = ""
 	key_edit.text = ""
@@ -642,6 +817,36 @@ func _load_entry_to_ui(entry: Dictionary) -> void:
 	# materials
 	mat_overrides = (entry.get("materials", {}) as Dictionary).duplicate(true)
 	_rebuild_material_list()
+
+	# video settings
+	picked_video = ""
+	var is_video := str(entry.get("type", "")) == "video"
+	video_label.text = str(entry.get("video", "")) if is_video and entry.has("video") \
+		else "No video chosen – click Choose video… or drop an .mp4 here"
+	place_select.select(1 if str(entry.get("videoPlacement", "flat")) == "upright" else 0)
+	loop_check.set_pressed_no_signal(bool(entry.get("loop", true)))
+	sound_check.set_pressed_no_signal(bool(entry.get("sound", false)))
+	var ck := DEFAULT_CHROMA.duplicate()
+	ck.merge(entry.get("chromaKey", {}), true)
+	key_check.set_pressed_no_signal(bool(ck["enabled"]))
+	chroma_ui["color"].color = Color(str(ck["color"]))
+	_set_num(chroma_ui["similarity"], float(ck["similarity"]))
+	_set_num(chroma_ui["smoothness"], float(ck["smoothness"]))
+	_set_num(chroma_ui["spill"], float(ck["spill"]))
+
+	# trigger picture
+	picked_target = ""
+	target_removed = false
+	target_tex = null
+	target_thumb.texture = null
+	target_thumb.visible = false
+	var tgt := str(entry.get("target", ""))
+	target_label.text = tgt if tgt != "" else "None – shown by its QR code only"
+	_update_ground()
+	if tgt != "":
+		_load_remote_target(tgt)
+
+	_set_content_type("video" if is_video else "model", false)
 
 
 func _on_name_changed(t: String) -> void:
@@ -721,11 +926,16 @@ func _on_files_dropped(files: PackedStringArray) -> void:
 		var ext := f.get_extension().to_lower()
 		if ext in MODEL_EXTS:
 			_on_file_picked(f)
+		elif ext in VIDEO_EXTS:
+			_on_video_picked(f)
 		elif ext in IMAGE_EXTS:
-			tabs.current_tab = 3
-			_on_texture_picked(f)
+			# on the Material tab an image is a texture; anywhere else it's the trigger picture
+			if tabs.current_tab == TAB_MATERIAL and content_type == "model":
+				_on_texture_picked(f)
+			else:
+				_on_target_picked(f)
 		else:
-			_set_status("Can't use '%s' – drop a .glb/.fbx model or a .png/.jpg texture." % f.get_file(), true)
+			_set_status("Can't use '%s' – drop a .glb/.fbx model, an .mp4 video or a .jpg/.png picture." % f.get_file(), true)
 
 
 func _on_file_picked(path: String) -> void:
@@ -734,6 +944,7 @@ func _on_file_picked(path: String) -> void:
 		return
 	picked_path = path
 	file_label.text = path
+	_set_content_type("model", false)
 	if name_edit.text.strip_edges() == "":
 		name_edit.text = path.get_file().get_basename().capitalize()
 		_on_name_changed(name_edit.text)
@@ -745,6 +956,214 @@ func _on_file_picked(path: String) -> void:
 	if not keep.is_empty():
 		mat_overrides[ALL_MATS] = keep
 	_show_model_bytes(FileAccess.get_file_as_bytes(path), path.get_extension().to_lower(), path.get_base_dir())
+
+
+func _on_video_picked(path: String) -> void:
+	if not FileAccess.file_exists(path):
+		_set_status("File not found: " + path, true)
+		return
+	picked_video = path
+	video_label.text = path
+	_set_content_type("video", true)
+	if name_edit.text.strip_edges() == "":
+		name_edit.text = path.get_file().get_basename().capitalize()
+		_on_name_changed(name_edit.text)
+	var f := FileAccess.open(path, FileAccess.READ)
+	var mb := (f.get_length() if f else 0) / 1048576.0
+	if mb > MAX_UPLOAD_MB:
+		_set_status("%s is %.0f MB – too big to upload (max %d MB). Export it at 720p or lower quality first." % [path.get_file(), mb, int(MAX_UPLOAD_MB)], true)
+	else:
+		_set_status("Video %s (%.1f MB) selected. Open the live preview (Video tab) to check it and set up the green screen." % [path.get_file(), mb], mb > 30.0)
+
+
+func _on_target_picked(path: String) -> void:
+	var img := Image.load_from_file(path)
+	if img == null or img.is_empty():
+		_set_status("Couldn't read the picture " + path.get_file(), true)
+		return
+	picked_target = path
+	target_removed = false
+	var hint := _target_quality_hint(img)
+	img.generate_mipmaps()
+	target_tex = ImageTexture.create_from_image(img)
+	target_label.text = path.get_file()
+	target_thumb.texture = target_tex
+	target_thumb.visible = true
+	_update_ground()
+	_set_status("Trigger picture: %s. %s" % [path.get_file(), hint], hint.begins_with("Warning"))
+
+
+func _remove_target() -> void:
+	picked_target = ""
+	target_tex = null
+	target_removed = str(models.get(selected_key, {}).get("target", "")) != ""
+	target_label.text = "None – shown by its QR code only"
+	target_thumb.texture = null
+	target_thumb.visible = false
+	_update_ground()
+
+
+## Rough check of how recognisable a picture is: phones need detail and contrast to find it.
+func _target_quality_hint(src: Image) -> String:
+	var img := src.duplicate() as Image
+	img.convert(Image.FORMAT_L8)
+	var w := 160
+	var h := maxi(16, int(160.0 * img.get_height() / img.get_width()))
+	img.resize(w, h, Image.INTERPOLATE_BILINEAR)
+	var edges := 0
+	for y in range(1, h - 1):
+		for x in range(1, w - 1):
+			var gx := absf(img.get_pixel(x + 1, y).r - img.get_pixel(x - 1, y).r)
+			var gy := absf(img.get_pixel(x, y + 1).r - img.get_pixel(x, y - 1).r)
+			if gx + gy > 0.12:
+				edges += 1
+	var ratio := float(edges) / float((w - 2) * (h - 2))
+	if ratio < 0.04:
+		return "Warning: this picture has very little detail, so phones may not recognise it. Choose a busier, high-contrast picture."
+	if ratio < 0.09:
+		return "It has a moderate amount of detail – recognition should work if the picture is printed large and well lit."
+	return "Plenty of detail – good for recognition."
+
+
+func _load_remote_target(path: String) -> void:
+	var key_at := selected_key
+	var r: Dictionary
+	if path.begins_with("http"):
+		r = await gh.download(path)
+	else:
+		r = await gh.get_raw(path)
+	if selected_key != key_at or picked_target != "" or target_removed or not r["ok"]:
+		return
+	var img := Image.new()
+	var bytes: PackedByteArray = r["bytes"]
+	var ext := path.get_extension().to_lower()
+	var err := ERR_FILE_UNRECOGNIZED
+	if ext == "png":
+		err = img.load_png_from_buffer(bytes)
+	elif ext == "jpg" or ext == "jpeg":
+		err = img.load_jpg_from_buffer(bytes)
+	elif ext == "webp":
+		err = img.load_webp_from_buffer(bytes)
+	if err != OK:
+		return
+	img.generate_mipmaps()
+	target_tex = ImageTexture.create_from_image(img)
+	target_thumb.texture = target_tex
+	target_thumb.visible = true
+	_update_ground()
+
+
+# ---- browser video preview (served by preview_server.gd) ----
+
+func _open_video_preview() -> void:
+	if preview_server == null:
+		preview_server = PreviewServer.new()
+		preview_server.host = self
+		add_child(preview_server)
+	var port: int = preview_server.start()
+	if port == 0:
+		_set_status("Couldn't start the preview (no free local port).", true)
+		return
+	OS.shell_open("http://127.0.0.1:%d/" % port)
+	_set_status("Live preview opened in your browser. Keep this app open – the preview follows your settings here.")
+
+
+func _file_url(path: String) -> String:
+	return path if path.begins_with("http") else site_url + path
+
+
+func preview_settings() -> Dictionary:
+	var entry: Dictionary = models.get(selected_key, {})
+	var video_url := ""
+	if picked_video != "":
+		video_url = "/video"
+	elif str(entry.get("video", "")) != "":
+		video_url = _file_url(str(entry["video"]))
+	var target_url := ""
+	if picked_target != "":
+		target_url = "/target"
+	elif not target_removed and str(entry.get("target", "")) != "":
+		target_url = _file_url(str(entry["target"]))
+	return {
+		"videoUrl": video_url,
+		"targetUrl": target_url,
+		"chromaKey": _chroma_values(),
+		"placement": "upright" if place_select.selected == 1 else "flat",
+		"loop": loop_check.button_pressed,
+		"position": [pos_spins[0].value, pos_spins[1].value, pos_spins[2].value],
+		"rotation": [rot_spins[0].value, rot_spins[1].value, rot_spins[2].value],
+		"scale": [scale_spins[0].value, scale_spins[1].value, scale_spins[2].value],
+	}
+
+
+func preview_video_path() -> String:
+	return picked_video
+
+
+func preview_target_path() -> String:
+	return picked_target
+
+
+func on_preview_pick(color: String) -> void:
+	chroma_ui["color"].color = Color(color)
+	key_check.button_pressed = true
+	tabs.current_tab = TAB_VIDEO
+	_set_status("Key colour %s picked from the preview." % color)
+
+
+func on_preview_info(w: float, h: float) -> void:
+	if w > 0.0 and h > 0.0:
+		video_aspect = h / w
+		_update_video_preview()
+
+
+## Godot can't decode the video, so its 3D preview shows a stand-in panel of the right shape.
+func _update_video_preview() -> void:
+	if content_type != "video":
+		return
+	for c in wrap.get_children():
+		c.queue_free()
+	model_root = null
+	anim_player = null
+	var panel := MeshInstance3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1, video_aspect)
+	panel.mesh = quad
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = Color(0.13, 0.16, 0.24)
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	panel.material_override = m
+	var label := Label3D.new()
+	label.text = "Video\n(open the live preview to see it)"
+	label.font_size = 40
+	label.pixel_size = 0.002
+	label.position.z = 0.003
+	panel.add_child(label)
+	if place_select.selected == 1:
+		panel.position.y = video_aspect / 2.0
+	else:
+		panel.rotation.x = -PI / 2.0
+		panel.position.y = 0.004
+	var holder := Node3D.new()
+	holder.add_child(panel)
+	wrap.add_child(holder)
+
+
+func _update_ground() -> void:
+	if ground_mesh == null:
+		return
+	if target_tex != null:
+		var a := float(target_tex.get_height()) / float(target_tex.get_width())
+		ground_mesh.size = Vector2(1, a)
+		ground_mat.albedo_texture = target_tex
+		ground_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		paper_mesh.size = Vector2(1.06, a + 0.06)
+	else:
+		ground_mesh.size = Vector2(1, 1)
+		ground_mat.albedo_texture = fake_qr_tex
+		ground_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+		paper_mesh.size = Vector2(1.4, 1.4)
 
 
 func _on_texture_picked(path: String) -> void:
@@ -1055,8 +1474,12 @@ func _on_upload() -> void:
 	if not _valid_key(key):
 		_set_status("Please enter a QR key (letters a–z, numbers, - or _).", true)
 		return
-	if selected_key == "" and picked_path == "":
+	var existing: Dictionary = models.get(selected_key, {})
+	if content_type == "model" and picked_path == "" and str(existing.get("file", "")) == "":
 		_set_status("Choose a model file first.", true)
+		return
+	if content_type == "video" and picked_video == "" and str(existing.get("video", "")) == "":
+		_set_status("Choose a video file first.", true)
 		return
 	if key != selected_key and models.has(key):
 		_set_status("The key '%s' is already used by another model. Pick a different key." % key, true)
@@ -1066,17 +1489,21 @@ func _on_upload() -> void:
 		return
 
 	_set_busy(true)
-	var uploaded_file := picked_path != ""
+	var send_model := content_type == "model" and picked_path != ""
+	var send_video := content_type == "video" and picked_video != ""
+	var send_target := picked_target != ""
+	var uploaded_file := send_model or send_video or send_target
 	var tex_count := 0
-	for nm in mat_overrides:
-		if str(mat_overrides[nm].get("map", "")).begins_with("local:"):
-			tex_count += 1
-	_progress_start((1 if uploaded_file else 0) + tex_count + 2)   # files + models.json + refresh
+	if content_type == "model":
+		for nm in mat_overrides:
+			if str(mat_overrides[nm].get("map", "")).begins_with("local:"):
+				tex_count += 1
+	_progress_start(int(send_model) + int(send_video) + int(send_target) + tex_count + 2)   # files + models.json + refresh
 	var entry: Dictionary = (models.get(selected_key, {}) as Dictionary).duplicate(true)
 	entry["name"] = display_name
 
 	# 1) model file (only when a new one was chosen)
-	if picked_path != "":
+	if send_model:
 		var bytes := FileAccess.get_file_as_bytes(picked_path)
 		if bytes.is_empty():
 			_fail("Could not read the file: " + picked_path)
@@ -1093,8 +1520,40 @@ func _on_upload() -> void:
 		entry["file"] = repo_path
 		_progress_next()
 
-	# 2) textures loaded from this PC
-	for nm in mat_overrides.keys():
+	# 1b) video and trigger picture
+	if send_video:
+		var vbytes := FileAccess.get_file_as_bytes(picked_video)
+		if vbytes.is_empty():
+			_fail("Could not read the video: " + picked_video)
+			return
+		var vmb := vbytes.size() / 1048576.0
+		if vmb > MAX_UPLOAD_MB:
+			_fail("The video is %.0f MB – the limit is %d MB. Export it at 720p or lower quality, then try again." % [vmb, int(MAX_UPLOAD_MB)])
+			return
+		var vpath := "models/%s.%s" % [key, picked_video.get_extension().to_lower()]
+		_set_status("Uploading video %s (%.1f MB)… this can take a few minutes." % [picked_video.get_file(), vmb])
+		var vok: bool = await _upload_file(vpath, vbytes, "Upload video '%s'" % key)
+		if not vok:
+			return
+		entry["video"] = vpath
+		_progress_next()
+	if send_target:
+		var pbytes := FileAccess.get_file_as_bytes(picked_target)
+		if pbytes.is_empty():
+			_fail("Could not read the picture: " + picked_target)
+			return
+		var ppath := "models/%s-target.%s" % [key, picked_target.get_extension().to_lower()]
+		_set_status("Uploading trigger picture %s…" % picked_target.get_file())
+		var pok: bool = await _upload_file(ppath, pbytes, "Upload trigger picture for '%s'" % key)
+		if not pok:
+			return
+		entry["target"] = ppath
+		_progress_next()
+	elif target_removed:
+		entry.erase("target")
+
+	# 2) textures loaded from this PC (3D models only)
+	for nm in (mat_overrides.keys() if content_type == "model" else []):
 		var mp := str(mat_overrides[nm].get("map", ""))
 		if not mp.begins_with("local:"):
 			continue
@@ -1143,6 +1602,19 @@ func _on_upload() -> void:
 	else:
 		entry["animation"] = anim
 
+	# 3b) content-type specific fields
+	if content_type == "video":
+		entry["type"] = "video"
+		for f in ["file", "materials", "animation", "lighting"]:
+			entry.erase(f)
+		entry["chromaKey"] = _chroma_values()
+		entry["videoPlacement"] = "upright" if place_select.selected == 1 else "flat"
+		entry["loop"] = loop_check.button_pressed
+		entry["sound"] = sound_check.button_pressed
+	else:
+		for f in ["type", "video", "chromaKey", "videoPlacement", "loop", "sound"]:
+			entry.erase(f)
+
 	# 4) models.json (retry once if it changed meanwhile)
 	_set_status("Linking '%s' to its QR code…" % key)
 	for attempt in 4:
@@ -1172,6 +1644,12 @@ func _on_upload() -> void:
 	_progress_next()
 	selected_key = key
 	picked_path = ""
+	picked_video = ""
+	picked_target = ""
+	target_removed = false
+	if entry.has("video"):
+		video_label.text = str(entry["video"])
+	target_label.text = str(entry.get("target", "None – shown by its QR code only"))
 	form_title.text = "Edit: " + display_name
 	upload_btn.text = "Save changes"
 	file_label.text = str(entry.get("file", ""))
@@ -1228,7 +1706,7 @@ func _on_delete() -> void:
 		return
 	# delete the model file and its textures if they live in the repo and nothing else uses them
 	_progress_next()
-	var files := [str(old_entry.get("file", ""))]
+	var files := [str(old_entry.get("file", "")), str(old_entry.get("video", "")), str(old_entry.get("target", ""))]
 	var mats: Dictionary = old_entry.get("materials", {})
 	for nm in mats:
 		files.append(str(mats[nm].get("map", "")))
@@ -1329,7 +1807,7 @@ func _build_preview_scene() -> void:
 
 	# white paper + QR code (1 x 1 unit, like on the website)
 	var paper := MeshInstance3D.new()
-	var paper_mesh := PlaneMesh.new()
+	paper_mesh = PlaneMesh.new()
 	paper_mesh.size = Vector2(1.4, 1.4)
 	paper.mesh = paper_mesh
 	var paper_mat := StandardMaterial3D.new()
@@ -1339,13 +1817,14 @@ func _build_preview_scene() -> void:
 	viewport.add_child(paper)
 
 	var qr := MeshInstance3D.new()
-	var qr_mesh := PlaneMesh.new()
-	qr_mesh.size = Vector2(1, 1)
-	qr.mesh = qr_mesh
-	var qr_mat := StandardMaterial3D.new()
-	qr_mat.albedo_texture = _fake_qr_texture()
-	qr_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	qr.material_override = qr_mat
+	ground_mesh = PlaneMesh.new()
+	ground_mesh.size = Vector2(1, 1)
+	qr.mesh = ground_mesh
+	ground_mat = StandardMaterial3D.new()
+	fake_qr_tex = _fake_qr_texture()
+	ground_mat.albedo_texture = fake_qr_tex
+	ground_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	qr.material_override = ground_mat
 	viewport.add_child(qr)
 
 	# soft ground shadow, like the website's
@@ -1467,6 +1946,11 @@ func _clear_preview() -> void:
 
 
 func _preview_remote(entry: Dictionary) -> void:
+	if str(entry.get("type", "")) == "video":
+		_clear_preview()
+		_update_video_preview()
+		_set_status("Editing video '%s'. Open the live preview (Video tab) to see it." % selected_key)
+		return
 	_clear_preview()
 	var file := str(entry.get("file", ""))
 	if file == "" or file == "builtin":

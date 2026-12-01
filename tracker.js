@@ -127,11 +127,12 @@ export function invertH(H) {
 }
 
 // ---------- features ----------
-// Shi–Tomasi corners inside the code (plane coords |X|,|Y| < limit), spread out on a grid.
-export function selectFeatures(img, H, maxN = 80, limit = 0.48) {
+// Shi–Tomasi corners inside the target (plane coords |X| < limX, |Y| < limY), spread out on a grid.
+// `plane` = the target's 4 corners in plane coords (QR code: unit square; picture: width 1 × aspect).
+export function selectFeatures(img, H, maxN = 80, limX = 0.48, limY = limX, plane = QR_SQUARE) {
   const Hi = invertH(H);
   if (!Hi) return [];
-  const corners = QR_SQUARE.map(p => applyH(H, p));
+  const corners = plane.map(p => applyH(H, p));
   const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
   const side = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
   const { data, w, h } = img;
@@ -145,7 +146,7 @@ export function selectFeatures(img, H, maxN = 80, limit = 0.48) {
   for (let y = y0; y <= y1; y += step) {
     for (let x = x0; x <= x1; x += step) {
       const q = applyH(Hi, [x, y]);
-      if (Math.abs(q[0]) > limit || Math.abs(q[1]) > limit) continue;
+      if (Math.abs(q[0]) > limX || Math.abs(q[1]) > limY) continue;
       let sxx = 0, syy = 0, sxy = 0;
       for (let dy = -R; dy <= R; dy += step) {
         const yy = y + dy;
@@ -268,10 +269,13 @@ export class QRTracker {
   get active() { return !!this.feats; }
 
   // pyr: pyramid of the frame where `corners` (TL,TR,BR,BL in level-0 px) were measured.
-  init(pyr, corners) {
-    const H = homography(QR_SQUARE, corners);
+  init(pyr, corners, plane = QR_SQUARE) {
+    this.plane = plane;
+    this.limX = Math.abs(plane[1][0]) * 0.96;
+    this.limY = Math.abs(plane[2][1]) * 0.96;
+    const H = homography(plane, corners);
     if (!H) return false;
-    const feats = selectFeatures(pyr[0], H, this.maxFeatures);
+    const feats = selectFeatures(pyr[0], H, this.maxFeatures, this.limX, this.limY, plane);
     if (feats.length < this.minFeatures) return false;
     this.feats = feats; this.pyr = pyr; this.H = H; this.prevH = H;
     return true;
@@ -298,7 +302,7 @@ export class QRTracker {
     let feats = fit.inliers.map(j => ({ img: dst[j], plane: src[j] }));
     // top up features when many were lost (motion blur, occlusion)
     if (feats.length < this.refillBelow) {
-      const fresh = selectFeatures(pyr[0], H, this.maxFeatures);
+      const fresh = selectFeatures(pyr[0], H, this.maxFeatures, this.limX, this.limY, this.plane);
       const minD = 4;
       for (const f of fresh) {
         if (feats.length >= this.maxFeatures) break;
@@ -306,6 +310,6 @@ export class QRTracker {
       }
     }
     this.feats = feats; this.pyr = pyr; this.prevH = this.H; this.H = H;
-    return QR_SQUARE.map(p => applyH(H, p));
+    return this.plane.map(p => applyH(H, p));
   }
 }

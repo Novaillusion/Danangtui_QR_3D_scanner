@@ -22,6 +22,8 @@
   .card h2 { font-size: 17px; margin: 10px 0 2px; }
   .card code { font-size: 11px; color: var(--muted); word-break: break-all; display: block; margin-bottom: 12px; }
   main.single { grid-template-columns: minmax(240px, 420px); justify-content: center; }
+  .card img.target { width: 100%; height: auto; border-radius: 8px; display: block; margin-bottom: 6px; }
+  .card .note { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
   #err { color: #c4320a; padding: 0 24px; max-width: 1100px; margin: 0 auto; }
   @media print {
     header, .card button, #err { display: none; }
@@ -93,6 +95,15 @@ function drawQR(text, px = 1024) {
         const a = document.createElement('a');
         a.href = canvas.toDataURL('image/png'); a.download = 'qr-' + key + '.png'; a.click();
       };
+      if (entry.target) {
+        // this entry is also triggered by a picture: show it so it can be printed
+        const pic = document.createElement('img');
+        pic.src = entry.target; pic.alt = 'Trigger picture'; pic.className = 'target';
+        const note = document.createElement('p');
+        note.className = 'note'; note.textContent = 'Scan this picture – or the QR code below.';
+        card.append(pic, note);
+      }
+      if (entry.type === 'video') h2.textContent += '  (video)';
       card.append(canvas, h2, code, dl);
       grid.append(card);
     }

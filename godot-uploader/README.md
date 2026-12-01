@@ -38,6 +38,18 @@ The token is stored only on this PC (in Godot's user data folder, `user://settin
    minute the phone AR view looks the same as the preview.
 4. **Show QR** opens the printable code in your browser.
 
+## Videos and trigger pictures
+- **Content tab → Type: Video**, then **Choose video…** (or drop an .mp4 on the window).
+  Use .mp4 (H.264), 720p, under ~30 MB (max 50 MB).
+- **Trigger picture** (optional, also for 3D models): **Choose…** a .jpg/.png – the content then also appears
+  when the phone sees that picture. The app tells you if the picture has too little detail to be recognised.
+- **Video tab**: placement (lying on the picture or standing up), loop, sound, and **green screen**:
+  tick *Make the background colour transparent*, then **Open live preview in browser**.
+  Godot can't play .mp4, so the preview runs in your browser (served by this app on 127.0.0.1) and
+  follows your settings live. **Click the green background in the preview** to pick the key colour,
+  then adjust *Similarity*, *Edge softness* and *Spill removal*.
+- Exporting the app as an .exe: add `preview/*` to *Export → Resources → Filters to export non-resource files*.
+
 ## Edit or delete
 Select a model in the list on the left. Change its settings and **Save changes**, choose a new file
 to replace the model, or **Delete** it (its printed codes then show nothing).

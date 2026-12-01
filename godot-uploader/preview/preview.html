@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Video preview – QR 3D Uploader</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1b1f2a; color: #e8ecf3; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding: 10px 14px; background: rgba(15,18,26,0.85); z-index: 2; font-size: 14px; }
+  #bar b { font-weight: 600; }
+  #bar .sp { flex: 1; }
+  button { font: inherit; font-size: 13px; color: inherit; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+  button.on { background: #4f8cff; border-color: #4f8cff; }
+  #swatch { width: 22px; height: 22px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.4); display: inline-block; vertical-align: middle; }
+  #msg { color: #9fb3d1; }
+  canvas { display: block; cursor: crosshair; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="bar">
+  <b>Live video preview</b>
+  <span id="msg">Click on the video to pick the colour to make transparent.</span>
+  <span class="sp"></span>
+  Key colour <span id="swatch"></span>
+  Background:
+  <button data-bg="dark" class="on">Dark</button>
+  <button data-bg="light">Light</button>
+  <button data-bg="checker">Checker</button>
+  <button id="play">Pause</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createVideoMaterial, setChroma } from './chroma.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.AgXToneMapping;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100);
+camera.position.set(0.9, 1.3, 1.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.15, 0);
+controls.enableDamping = true;
+
+// backgrounds (to judge transparency)
+const checker = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d');
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { g.fillStyle = (x + y) % 2 ? '#9a9a9a' : '#d0d0d0'; g.fillRect(x * 8, y * 8, 8, 8); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.NearestFilter;
+  return t;
+})();
+const BG = { dark: new THREE.Color('#2a3042'), light: new THREE.Color('#e9ecf1'), checker };
+scene.background = BG.dark;
+document.querySelectorAll('[data-bg]').forEach((b) => b.onclick = () => {
+  document.querySelectorAll('[data-bg]').forEach((x) => x.classList.toggle('on', x === b));
+  scene.background = BG[b.dataset.bg];
+});
+
+// ground: trigger picture (or a stand-in QR code)
+const fakeQR = (() => {
+  const n = 25, c = document.createElement('canvas'); c.width = c.height = n;
+  const g = c.getContext('2d'); let s = 7;
+  const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { g.fillStyle = r() < 0.5 ? '#111' : '#fff'; g.fillRect(x, y, 1, 1); }
+  for (const [ox, oy] of [[0, 0], [n - 7, 0], [0, n - 7]]) for (let y = 0; y < 7; y++) for (let x = 0; x < 7; x++) {
+    const b = Math.max(Math.abs(x - 3), Math.abs(y - 3)); g.fillStyle = (b === 3 || b <= 1) ? '#111' : '#fff'; g.fillRect(ox + x, oy + y, 1, 1);
+  }
+  const t = new THREE.CanvasTexture(c); t.magFilter = THREE.NearestFilter; t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: fakeQR }));
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+const paper = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+paper.rotation.x = -Math.PI / 2; paper.position.y = -0.002;
+scene.add(paper);
+
+// the video, inside a "wrap" group with the same transform rules as the website
+const videoEl = document.createElement('video');
+videoEl.muted = true; videoEl.loop = true; videoEl.playsInline = true; videoEl.crossOrigin = 'anonymous';
+const videoTex = new THREE.VideoTexture(videoEl);
+videoTex.colorSpace = THREE.SRGBColorSpace;
+const videoMat = createVideoMaterial(THREE, videoTex, {});
+const videoMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), videoMat);
+videoMesh.renderOrder = 2;
+const wrap = new THREE.Group();
+wrap.add(videoMesh);
+scene.add(wrap);
+
+let aspect = 9 / 16, placement = 'flat', lastJSON = '', videoUrl = '', targetUrl = '';
+function layoutVideo() {
+  videoMesh.geometry.dispose();
+  videoMesh.geometry = new THREE.PlaneGeometry(1, aspect);
+  videoMesh.rotation.set(0, 0, 0); videoMesh.position.set(0, 0, 0);
+  if (placement === 'upright') videoMesh.position.y = aspect / 2;
+  else { videoMesh.rotation.x = -Math.PI / 2; videoMesh.position.y = 0.002; }
+}
+videoEl.addEventListener('loadedmetadata', () => {
+  aspect = (videoEl.videoHeight || 9) / (videoEl.videoWidth || 16);
+  layoutVideo();
+  fetch('/info', { method: 'POST', body: JSON.stringify({ w: videoEl.videoWidth, h: videoEl.videoHeight }) }).catch(() => {});
+  videoEl.play().catch(() => {});
+});
+
+function apply(s) {
+  if (s.videoUrl !== videoUrl) {
+    videoUrl = s.videoUrl || '';
+    if (videoUrl) { videoEl.src = videoUrl + (videoUrl.startsWith('/') ? '?t=' + Date.now() : ''); videoEl.load(); }
+    document.getElementById('msg').textContent = videoUrl
+      ? 'Click on the video to pick the colour to make transparent.'
+      : 'Choose a video file in the uploader app.';
+  }
+  videoEl.loop = s.loop !== false;
+  if (s.placement !== placement) { placement = s.placement || 'flat'; layoutVideo(); }
+  setChroma(THREE, videoMat, s.chromaKey);
+  document.getElementById('swatch').style.background = (s.chromaKey && s.chromaKey.color) || '#00ff00';
+  const sc = Array.isArray(s.scale) ? s.scale : [s.scale ?? 1, s.scale ?? 1, s.scale ?? 1];
+  wrap.scale.set(sc[0], sc[1], sc[2]);
+  const p = s.position || [0, 0, 0];
+  wrap.position.set(p[0], p[1], p[2]);
+  const r = (s.rotation || [0, 0, 0]).map(THREE.MathUtils.degToRad);
+  wrap.rotation.set(r[0], r[1], r[2], 'XYZ');
+  if (s.targetUrl !== targetUrl) {
+    targetUrl = s.targetUrl || '';
+    if (targetUrl) {
+      new THREE.TextureLoader().load(targetUrl + (targetUrl.startsWith('/') ? '?t=' + Date.now() : ''), (t) => {
+        t.colorSpace = THREE.SRGBColorSpace;
+        const a = t.image.height / t.image.width;
+        ground.geometry.dispose(); ground.geometry = new THREE.PlaneGeometry(1, a);
+        ground.material.map = t; ground.material.needsUpdate = true;
+        paper.visible = false;
+      });
+    } else {
+      ground.geometry.dispose(); ground.geometry = new THREE.PlaneGeometry(1, 1);
+      ground.material.map = fakeQR; ground.material.needsUpdate = true; paper.visible = true;
+    }
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch('/settings', { cache: 'no-store' });
+    const text = await r.text();
+    if (text !== lastJSON) { lastJSON = text; apply(JSON.parse(text)); }
+  } catch {
+    document.getElementById('msg').textContent = 'Lost connection to the uploader app – is it still running?';
+  }
+  setTimeout(poll, 300);
+}
+poll();
+
+// click on the video → pick the key colour from that pixel
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const sampler = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+let downAt = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;   // was a drag, not a click
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObject(videoMesh)[0];
+  if (!hit || !videoEl.videoWidth) return;
+  const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
+  sampler.canvas.width = vw; sampler.canvas.height = vh;
+  sampler.drawImage(videoEl, 0, 0, vw, vh);
+  const x = Math.min(vw - 3, Math.max(2, Math.round(hit.uv.x * vw))), y = Math.min(vh - 3, Math.max(2, Math.round((1 - hit.uv.y) * vh)));
+  const d = sampler.getImageData(x - 2, y - 2, 5, 5).data;   // average a 5×5 patch
+  let r = 0, g = 0, b = 0;
+  for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+  const n = d.length / 4, hex = '#' + [r, g, b].map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join('');
+  fetch('/pick', { method: 'POST', body: JSON.stringify({ color: hex }) }).catch(() => {});
+  document.getElementById('msg').textContent = 'Picked ' + hex + ' – adjust Similarity / Smoothness in the app if edges remain.';
+});
+
+document.getElementById('play').onclick = (e) => {
+  if (videoEl.paused) { videoEl.play(); e.target.textContent = 'Pause'; } else { videoEl.pause(); e.target.textContent = 'Play'; }
+};
+
+function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>

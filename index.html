@@ -85,10 +85,11 @@
 </div>
 
 <a id="logo" class="hidden" href="https://danangtui.vn/" target="_blank" rel="noopener" title="Đà Nẵng tui – Creative and Cultural Hub"><img src="logo.png" alt="Đà Nẵng tui" /></a>
-<div id="hud" class="hidden"><div id="status"><span id="dot"></span><span id="statusText">Looking for a QR code…</span></div></div>
+<div id="hud" class="hidden"><div id="status"><span id="dot"></span><span id="statusText">Looking for a code or picture…</span></div></div>
 
 <div id="controls" class="hidden">
   <div class="slider">Size <input id="scale" type="range" min="0.3" max="3" step="0.05" value="1" /></div>
+  <button id="sound" class="hidden" title="Turn on the video's sound">♪ Sound on</button>
   <button id="flip" title="Switch camera">⟲ Camera</button>
 </div>
 
@@ -97,7 +98,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
-import { QRTracker, toGray, buildPyramid } from './tracker.js';
+import { QRTracker, toGray, buildPyramid, QR_SQUARE } from './tracker.js';
+import { createVideoMaterial } from './chroma.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ---------- DOM ----------
@@ -314,7 +316,55 @@ function fetchModel(file) {
   return modelCache.get(file);
 }
 
+// ---------- Video content ----------
+let currentVideo = null, currentVideoEntry = null;
+const videoEls = new Map();            // file -> <video>
+function getVideoEl(file) {
+  if (!videoEls.has(file)) {
+    const v = document.createElement('video');
+    v.crossOrigin = 'anonymous';
+    v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
+    v.muted = true; v.preload = 'auto';
+    v.src = file;
+    v.addEventListener('progress', () => {
+      try { if (v.duration && v.buffered.length) loadProgress.set(file, v.buffered.end(v.buffered.length - 1) / v.duration); } catch {}
+    });
+    videoEls.set(file, v);
+  }
+  return videoEls.get(file);
+}
+function videoReady(v) {
+  return new Promise((resolve, reject) => {
+    if (v.readyState >= 2) return resolve();
+    v.addEventListener('loadeddata', () => resolve(), { once: true });
+    v.addEventListener('error', () => reject(new Error('video failed to load')), { once: true });
+    v.load();
+  });
+}
+async function buildVideo(entry) {
+  const v = getVideoEl(entry.video);
+  v.loop = entry.loop !== false;
+  await videoReady(v);
+  const tex = new THREE.VideoTexture(v);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const aspect = (v.videoHeight || 9) / (v.videoWidth || 16);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, aspect), createVideoMaterial(THREE, tex, entry.chromaKey));
+  mesh.renderOrder = 2;
+  if (entry.videoPlacement === 'upright') mesh.position.y = aspect / 2;      // standing on the code/picture
+  else { mesh.rotation.x = -Math.PI / 2; mesh.position.y = 0.002; }         // lying on it
+  const g = new THREE.Group();
+  g.add(mesh);
+  return { obj: g, video: v };
+}
+function stopVideo() {
+  if (currentVideo) { currentVideo.pause(); currentVideo.muted = true; }
+  currentVideo = null; currentVideoEntry = null;
+  $('sound').classList.add('hidden');
+  $('sound').textContent = '♪ Sound on';
+}
+
 function clearModel() {
+  stopVideo();
   modelHolder.clear(); mixer = null; spinTarget = null;
   applyLighting();
   modelReady = false; anchor.visible = false; currentKey = null;
@@ -329,8 +379,14 @@ async function showModelFor(key) {
   currentKey = key;
   const entry = config.models[key];
   try {
-    let obj, animations = [];
-    if (entry.file === 'builtin') {
+    let obj, animations = [], vid = null;
+    if (entry.type === 'video') {
+      setLoading(true, entry.video, entry.name || key);
+      setStatus('Loading ' + (entry.name || key) + '…', true);
+      const built = await buildVideo(entry);
+      if (currentKey !== key) return;
+      obj = built.obj; vid = built.video;
+    } else if (entry.file === 'builtin') {
       obj = builtinModel();
     } else {
       setLoading(true, entry.file, entry.name || key);
@@ -340,7 +396,7 @@ async function showModelFor(key) {
       obj = fitModel(cloneSkinned(gltf.scene));       // SkeletonUtils clone keeps animations working
       animations = gltf.animations;
     }
-    await applyMaterials(obj, entry.materials, /\.fbx(\?|#|$)/i.test(entry.file || ''));
+    if (!vid) await applyMaterials(obj, entry.materials, /\.fbx(\?|#|$)/i.test(entry.file || ''));
     if (currentKey !== key) return;
     // Transform: position/rotation (degrees, XYZ order)/scale; older entries used rotationY/offsetY.
     const wrap = new THREE.Group();
@@ -360,21 +416,51 @@ async function showModelFor(key) {
       if (clip) { mixer = new THREE.AnimationMixer(obj); mixer.clipAction(clip).play(); }
     }
     modelReady = true;
-    shadow.visible = true;
+    shadow.visible = !vid;
+    if (vid) {
+      currentVideo = vid; currentVideoEntry = entry;
+      vid.currentTime = 0;
+      $('sound').classList.toggle('hidden', !entry.sound);
+    }
     setLoading(false);
     if (tracking) anchor.visible = true;
     setStatus(entry.name || key, true);
   } catch (e) {
     console.error(e);
-    if (currentKey === key) { setLoading(false); setStatus('Could not load the model for this code', false); }
+    if (currentKey === key) { setLoading(false); setStatus('Could not load the content for this code', false); }
   }
 }
 
 // Download every model in the background after the camera starts, so switching codes is instant.
 async function preloadAll() {
   for (const entry of Object.values(config.models)) {
-    if (entry.file && entry.file !== 'builtin') { try { await fetchModel(entry.file); } catch {} }
+    if (entry.type !== 'video' && entry.file && entry.file !== 'builtin') { try { await fetchModel(entry.file); } catch {} }
   }
+}
+
+// ---------- Trigger pictures ----------
+// Entries with "target": "<image>" are shown when that picture is seen by the camera.
+const targetPlanes = new Map();         // key -> plane corners (picture width = 1, height = aspect)
+async function loadTargets() {
+  const list = [];
+  for (const [key, entry] of Object.entries(config.models)) {
+    if (!entry.target) continue;
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = entry.target;
+      await img.decode();
+      const s = Math.min(1, 640 / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.round(img.naturalWidth * s), h = Math.round(img.naturalHeight * s);
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const cx = c.getContext('2d'); cx.drawImage(img, 0, 0, w, h);
+      const gray = toGray(cx.getImageData(0, 0, w, h).data, w, h);
+      const a = h / w / 2;
+      targetPlanes.set(key, [[-0.5, -a], [0.5, -a], [0.5, a], [-0.5, a]]);
+      list.push({ id: key, gray: gray.buffer, w, h });
+    } catch (e) { console.error('trigger picture', key, e); }
+  }
+  if (list.length && worker) worker.postMessage({ type: 'targets', list }, list.map((t) => t.gray));
 }
 
 // If the page was opened by scanning one of our codes with the phone's camera app, say which model it is.
@@ -468,12 +554,11 @@ const scale3 = (a, s) => [a[0]*s, a[1]*s, a[2]*s];
 const normalize = (a) => scale3(a, 1 / norm(a));
 
 // QR corners in its own plane (unit square, x right, y down — same handedness as the image).
-const QR_SQUARE = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
 
 // Camera pose of the QR plane from the 4 image corners (TL, TR, BR, BL) in video pixels.
 // Returns a THREE.Matrix4 (QR anchor frame -> three.js camera frame) or null.
-function poseFromCorners(corners) {
-  const H = homography(QR_SQUARE, corners);
+function poseFromCorners(corners, plane = QR_SQUARE) {
+  const H = homography(plane, corners);
   if (!H) return null;
   const cx = vw / 2, cy = vh / 2;
   const col = (j) => [(H[0][j] - cx * H[2][j]) / focal, (H[1][j] - cy * H[2][j]) / focal, H[2][j]];
@@ -504,35 +589,27 @@ function poseFromCorners(corners) {
 }
 
 // ---------- Detection (runs in a Web Worker so rendering never waits) ----------
-const workerSrc = `
-importScripts('https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js');
-onmessage = (e) => {
-  const { buf, w, h } = e.data;
-  const code = jsQR(new Uint8ClampedArray(buf), w, h, { inversionAttempts: 'dontInvert' });
-  if (!code) { postMessage({ found: false }); return; }
-  const L = code.location;
-  postMessage({ found: true, text: code.data,
-    pts: [L.topLeftCorner, L.topRightCorner, L.bottomRightCorner, L.bottomLeftCorner].map(p => [p.x, p.y]) });
-};`;
+// worker.js finds QR codes (jsQR) and trigger pictures (imagetarget.js).
 let worker = null;
 try {
-  worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' })));
-  worker.onerror = () => { worker = null; };   // fall back to main-thread decoding
+  worker = new Worker('worker.js');
+  worker.onerror = () => { worker = null; };   // fall back to main-thread QR decoding
 } catch (e) { worker = null; }
 
-function decode(buf, w, h) {
+function detect(buf, w, h, qrRect, image) {
   if (!worker) {
+    if (!qrRect) return Promise.resolve({ found: false });
     const code = window.jsQR(new Uint8ClampedArray(buf), w, h, { inversionAttempts: 'dontInvert' });
     if (!code) return Promise.resolve({ found: false });
     const L = code.location;
-    return Promise.resolve({ found: true, text: code.data,
+    return Promise.resolve({ found: true, kind: 'qr', text: code.data,
       pts: [L.topLeftCorner, L.topRightCorner, L.bottomRightCorner, L.bottomLeftCorner].map(p => [p.x, p.y]) });
   }
   return new Promise((resolve) => {
     const w0 = worker;
     w0.onmessage = (e) => resolve(e.data);
     w0.onerror = () => { worker = null; resolve({ found: false }); };
-    w0.postMessage({ buf, w, h }, [buf]);
+    w0.postMessage({ buf, w, h, qrRect, image }, [buf]);
   });
 }
 
@@ -567,6 +644,8 @@ const history = new Map();              // seq -> tracked corners, for drift che
 const recent = new Map();               // seq -> pyramid of the last few frames, to catch up after a decode
 let decodeBusy = false, lastDecodeAt = 0;
 let tracking = false, lastSeen = 0, lastText = '';
+let trackPlane = QR_SQUARE, trackKind = '';   // what is being tracked: 'qr' or 'image'
+
 
 function setStatus(text, on) {
   statusText.textContent = text;
@@ -575,7 +654,7 @@ function setStatus(text, on) {
 
 function applyPose(cornersTrack, now) {
   const pts = cornersTrack.map(([x, y]) => [x / ts, y / ts]);
-  const M = poseFromCorners(filterCorners(pts, now / 1000));
+  const M = poseFromCorners(filterCorners(pts, now / 1000), trackPlane);
   if (!M) return;
   anchor.matrix.copy(M);
   hemi.position.set(M.elements[4], M.elements[5], M.elements[6]);   // sky = the code's "up"
@@ -586,9 +665,10 @@ function applyPose(cornersTrack, now) {
 }
 
 // Start tracking from a decoded frame, then catch up to the newest frame.
-function initFrom(pyr, seq, corners, now) {
+function initFrom(pyr, seq, corners, now, plane = QR_SQUARE) {
   tracker.reset();
-  if (!tracker.init(pyr, corners)) return;
+  trackPlane = plane;
+  if (!tracker.init(pyr, corners, plane)) return;
   filters.forEach(f => f.reset());
   history.set(seq, corners);
   let c = corners;
@@ -603,35 +683,48 @@ function initFrom(pyr, seq, corners, now) {
 }
 
 function startDecode(img, pyr, seq, now) {
-  // Crop around the tracked code while tracking (fast); scan the whole frame otherwise.
-  let rx = 0, ry = 0, rw = tw, rh = th;
+  // Not tracking: look for QR codes and pictures in the whole frame.
+  // Tracking a QR code: re-read it around its position (fast) to check identity and drift.
+  // Tracking a picture: re-find it in the whole frame, for the same reasons.
   const cur = history.get(seq);
-  if (tracker.active && cur) {
+  let qrRect = { x: 0, y: 0, w: tw, h: th }, image = targetPlanes.size > 0;
+  if (tracker.active && cur && trackKind === 'qr') {
     const xs = cur.map(p => p[0]), ys = cur.map(p => p[1]);
     const size = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
     const pad = size * 0.5;
-    rx = Math.max(0, Math.floor(Math.min(...xs) - pad)); ry = Math.max(0, Math.floor(Math.min(...ys) - pad));
-    rw = Math.min(tw, Math.ceil(Math.max(...xs) + pad)) - rx; rh = Math.min(th, Math.ceil(Math.max(...ys) + pad)) - ry;
-    if (rw < 16 || rh < 16) { rx = 0; ry = 0; rw = tw; rh = th; }
+    const x = Math.max(0, Math.floor(Math.min(...xs) - pad)), y = Math.max(0, Math.floor(Math.min(...ys) - pad));
+    const w = Math.min(tw, Math.ceil(Math.max(...xs) + pad)) - x, h = Math.min(th, Math.ceil(Math.max(...ys) + pad)) - y;
+    if (w >= 16 && h >= 16) qrRect = { x, y, w, h };
+    image = false;
+  } else if (tracker.active && trackKind === 'image') {
+    qrRect = null;
   }
-  const crop = new Uint8ClampedArray(rw * rh * 4);
-  for (let y = 0; y < rh; y++) crop.set(img.data.subarray(((ry + y) * tw + rx) * 4, ((ry + y) * tw + rx + rw) * 4), y * rw * 4);
+  const buf = img.data.slice().buffer;
   decodeBusy = true;
   lastDecodeAt = now;
-  decode(crop.buffer, rw, rh).then((res) => {
+  detect(buf, tw, th, qrRect, image).then((res) => {
     decodeBusy = false;
     if (!res.found) return;
     const t = performance.now();
-    const corners = res.pts.map(([x, y]) => [rx + x, ry + y]);
-    const textChanged = res.text !== lastText;
-    onCodeText(res.text);
-    if (!tracker.active || textChanged) { initFrom(pyr, seq, corners, t); return; }
-    // Drift check: compare the tracker's corners on that same frame with the decoded ones.
+    const corners = res.pts;
+    let ident, plane;
+    if (res.kind === 'image') {
+      ident = 'img:' + res.id;
+      plane = targetPlanes.get(res.id) || QR_SQUARE;
+    } else {
+      ident = res.text;
+      plane = QR_SQUARE;
+    }
+    const changed = ident !== lastText;
+    if (res.kind === 'image') onPictureFound(res.id); else onCodeText(res.text);
+    trackKind = res.kind;
+    if (!tracker.active || changed) { initFrom(pyr, seq, corners, t, plane); return; }
+    // Drift check: compare the tracker's corners on that same frame with the detected ones.
     const tc = history.get(seq);
     if (tc) {
       const size = Math.hypot(corners[0][0] - corners[2][0], corners[0][1] - corners[2][1]);
       const err = corners.reduce((s, p, i) => s + Math.hypot(p[0] - tc[i][0], p[1] - tc[i][1]), 0) / 4;
-      if (err > 0.04 * size) initFrom(pyr, seq, corners, t);
+      if (err > 0.04 * size) initFrom(pyr, seq, corners, t, plane);
     }
   });
 }
@@ -662,7 +755,14 @@ function onCodeText(text) {
   lastText = text;
   const key = keyFromText(text);
   if (key) showModelFor(key);
-  else { clearModel(); setStatus('This QR code is not linked to a model', false); }
+  else { clearModel(); setStatus('This QR code is not linked to anything', false); }
+}
+
+function onPictureFound(key) {
+  const ident = 'img:' + key;
+  if (ident === lastText) return;
+  lastText = ident;
+  showModelFor(key);
 }
 
 const clock = new THREE.Clock();
@@ -679,8 +779,16 @@ function frame() {
     tracking = false;
     anchor.visible = false;
     lastText = '';
+    trackKind = '';
     filters.forEach(f => f.reset());
-    setStatus('Looking for a QR code…', false);
+    setStatus('Looking for a code or picture…', false);
+  }
+
+  // Videos play only while their code/picture is in view.
+  if (currentVideo) {
+    const show = tracking && modelReady;
+    if (show && currentVideo.paused) currentVideo.play().catch(() => {});
+    else if (!show && !currentVideo.paused) currentVideo.pause();
   }
 
   modelHolder.scale.setScalar(userScale);
@@ -709,6 +817,7 @@ $('start').addEventListener('click', async () => {
     $('logo').classList.remove('hidden');
     $('controls').classList.remove('hidden');
     requestAnimationFrame(frame);
+    loadTargets();
     preloadAll();
   } catch (e) {
     console.error(e);
@@ -716,6 +825,13 @@ $('start').addEventListener('click', async () => {
       ? 'Camera permission was denied. Allow camera access in your browser settings and try again.'
       : 'Could not start the camera: ' + e.message;
   }
+});
+
+$('sound').addEventListener('click', () => {
+  if (!currentVideo) return;
+  currentVideo.muted = !currentVideo.muted;
+  if (currentVideo.paused && tracking) currentVideo.play().catch(() => {});
+  $('sound').textContent = currentVideo.muted ? '♪ Sound on' : '♪ Sound off';
 });
 
 $('scale').addEventListener('input', (e) => { userScale = parseFloat(e.target.value); });
