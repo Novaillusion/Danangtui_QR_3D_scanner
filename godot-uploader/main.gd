@@ -17,6 +17,7 @@ const VIDEO_EXTS := ["mp4", "webm", "mov", "m4v"]
 ## Same defaults as the website (chroma.js → DEFAULT_CHROMA).
 const DEFAULT_CHROMA := {"enabled": false, "color": "#00ff00", "similarity": 0.4, "smoothness": 0.08, "spill": 0.1}
 const PreviewServer = preload("res://preview_server.gd")
+const Gizmo = preload("res://gizmo.gd")
 const UI_SCALES := [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]   # 0 = automatic
 const TAB_CONTENT := 0
 const TAB_LIGHTING := 2
@@ -119,6 +120,11 @@ var mid_dragging := false   # middle button held (pans)
 var preview_box: TextureRect        # shows the 3D preview, rendered off-screen at full resolution
 var ui_scale_pref := 0.0              # 0 = automatic (from the screen), else a fixed interface size
 var ui_scale_select: OptionButton
+var gizmo = null                      # transform gizmo in the 3D preview (gizmo.gd)
+var gizmo_dragging := false
+var gizmo_buttons := {}               # mode -> Button
+var snap_select: OptionButton
+var snap_info: Label
 var progress_bar: ProgressBar
 var progress_total := 1     # steps in the current upload/update
 var progress_done := 0      # finished steps
@@ -192,6 +198,41 @@ func _build_ui() -> void:
 	center.add_child(form_title)
 	# The 3D view renders off-screen at the real pixel size of this box (stays sharp at any
 	# interface size) and is shown through a TextureRect.
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 6)
+	center.add_child(bar)
+	var group := ButtonGroup.new()
+	for m in [["move", "Move (W)"], ["rotate", "Rotate (E)"], ["scale", "Scale (R)"]]:
+		var b := Button.new()
+		b.text = m[1]
+		b.toggle_mode = true
+		b.button_group = group
+		b.focus_mode = Control.FOCUS_NONE
+		var mode_name: String = m[0]
+		b.pressed.connect(func(): _set_gizmo_mode(mode_name))
+		bar.add_child(b)
+		gizmo_buttons[mode_name] = b
+	(gizmo_buttons["move"] as Button).button_pressed = true
+	var sep := VSeparator.new()
+	bar.add_child(sep)
+	var snap_lbl := Label.new()
+	snap_lbl.text = "Snap (hold Ctrl):"
+	bar.add_child(snap_lbl)
+	snap_select = OptionButton.new()
+	snap_select.focus_mode = Control.FOCUS_NONE
+	for pct in range(5, 105, 5):
+		snap_select.add_item("%d%%" % pct)
+	snap_select.select(1)   # 10%
+	snap_select.item_selected.connect(func(_i): _on_snap_changed())
+	bar.add_child(snap_select)
+	snap_info = Label.new()
+	snap_info.modulate = Color(1, 1, 1, 0.6)
+	bar.add_child(snap_info)
+	var shift_lbl := Label.new()
+	shift_lbl.text = "· hold Shift: precise"
+	shift_lbl.modulate = Color(1, 1, 1, 0.6)
+	bar.add_child(shift_lbl)
+
 	var view := TextureRect.new()
 	view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	view.stretch_mode = TextureRect.STRETCH_SCALE
@@ -366,16 +407,16 @@ func _build_model_tab() -> void:
 func _build_transform_tab() -> void:
 	var grid := _tab("Transform")
 	for i in 3:
-		pos_spins.append(_num(grid, "Position " + "XYZ"[i], -5.0, 5.0, 0.01, 0.0, _on_transform_changed))
+		pos_spins.append(_num(grid, "Position " + "XYZ"[i], -5.0, 5.0, 0.001, 0.0, _on_transform_changed))
 	for i in 3:
-		rot_spins.append(_num(grid, "Rotation " + "XYZ"[i] + " (°)", -180.0, 180.0, 1.0, 0.0, _on_transform_changed))
+		rot_spins.append(_num(grid, "Rotation " + "XYZ"[i] + " (°)", -180.0, 180.0, 0.1, 0.0, _on_transform_changed))
 	scale_lock = CheckBox.new()
 	scale_lock.text = "Uniform scale"
 	scale_lock.button_pressed = true
 	_row(grid, "", scale_lock)
 	for i in 3:
 		var axis := i
-		scale_spins.append(_num(grid, "Scale " + "XYZ"[i], 0.01, 20.0, 0.01, 1.0,
+		scale_spins.append(_num(grid, "Scale " + "XYZ"[i], 0.01, 20.0, 0.001, 1.0,
 			func(v): _on_scale_changed(axis, v)))
 	grid.add_child(Control.new())
 	grid.add_child(_button("Reset transform", _reset_transform))
@@ -712,6 +753,8 @@ func _load_settings() -> void:
 	site_url = _with_slash(settings.get_value("site", "url", DEFAULT_SITE))
 	ui_scale_pref = float(settings.get_value("ui", "scale", 0.0))
 	_apply_ui_scale()
+	snap_select.select(clampi(int(settings.get_value("ui", "snap", 1)), 0, snap_select.item_count - 1))
+	_on_snap_changed()
 
 
 # ---- interface size (bigger screens) ----
@@ -1673,7 +1716,7 @@ func _on_upload() -> void:
 	entry["scale"] = snappedf(scale_spins[0].value, 0.001) if uniform else \
 		[snappedf(scale_spins[0].value, 0.001), snappedf(scale_spins[1].value, 0.001), snappedf(scale_spins[2].value, 0.001)]
 	entry["position"] = [snappedf(pos_spins[0].value, 0.001), snappedf(pos_spins[1].value, 0.001), snappedf(pos_spins[2].value, 0.001)]
-	entry["rotation"] = [snappedf(rot_spins[0].value, 0.1), snappedf(rot_spins[1].value, 0.1), snappedf(rot_spins[2].value, 0.1)]
+	entry["rotation"] = [snappedf(rot_spins[0].value, 0.01), snappedf(rot_spins[1].value, 0.01), snappedf(rot_spins[2].value, 0.01)]
 	entry.erase("rotationY")
 	entry.erase("offsetY")
 	if light_dirty:
@@ -1851,6 +1894,8 @@ func _progress_finish() -> void:
 
 ## While a step runs (GitHub doesn't report upload bytes), creep towards the end of that step.
 func _process(delta: float) -> void:
+	if gizmo != null and wrap != null:
+		gizmo.visible = wrap.get_child_count() > 0
 	if progress_bar == null or not progress_bar.visible or progress_done >= progress_total:
 		return
 	var step_end := float(progress_done + 1) / progress_total
@@ -1954,6 +1999,12 @@ func _build_preview_scene() -> void:
 	pivot.add_child(cam)
 	_update_camera()
 
+	gizmo = Gizmo.new()
+	gizmo.host = self
+	gizmo.cam = cam
+	gizmo.visible = false
+	viewport.add_child(gizmo)
+
 
 func _fake_qr_texture() -> ImageTexture:
 	var n := 25
@@ -1981,32 +2032,109 @@ func _on_preview_input(ev: InputEvent) -> void:
 		var k := ev as InputEventKey
 		if k.keycode == KEY_SPACE:
 			preview_box.accept_event()   # Space is for panning here, not for pressing buttons
-		elif k.pressed and not k.echo and k.keycode == KEY_F:
-			_reset_view()
+		elif k.pressed and not k.echo and not k.ctrl_pressed:
+			match k.keycode:
+				KEY_F:
+					_reset_view()
+				KEY_W:
+					_set_gizmo_mode("move")
+				KEY_E:
+					_set_gizmo_mode("rotate")
+				KEY_R:
+					_set_gizmo_mode("scale")
+				_:
+					return
 			preview_box.accept_event()
 		return
 	if ev is InputEventMouseButton:
 		var mb := ev as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
-			dragging = mb.pressed
 			if mb.pressed:
 				preview_box.grab_focus()
+				# a handle under the mouse starts a gizmo drag (Space still pans)
+				if not Input.is_key_pressed(KEY_SPACE) and gizmo != null \
+						and gizmo.begin_drag(_to_viewport(mb.position), _pick_tolerance()):
+					gizmo_dragging = true
+					return
+				dragging = true
+			else:
+				if gizmo_dragging:
+					gizmo.end_drag()
+					gizmo_dragging = false
+				dragging = false
 		elif mb.button_index == MOUSE_BUTTON_MIDDLE:
 			mid_dragging = mb.pressed
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_zoom(0.9)
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_zoom(1.1)
-	elif ev is InputEventMouseMotion and (dragging or mid_dragging):
+	elif ev is InputEventMouseMotion:
 		var mm := ev as InputEventMouseMotion
-		if mid_dragging or Input.is_key_pressed(KEY_SPACE):
-			_pan(mm.relative)
-		elif mm.ctrl_pressed and mm.shift_pressed:
-			_zoom(exp(mm.relative.y * 0.01))   # drag up = zoom in, drag down = zoom out
-		else:
-			yaw -= mm.relative.x * 0.01
-			pitch = clampf(pitch - mm.relative.y * 0.01, -1.5, 0.3)
-			_update_camera()
+		if gizmo_dragging:
+			gizmo.drag_to(_to_viewport(mm.position), mm.shift_pressed, mm.ctrl_pressed)
+		elif dragging or mid_dragging:
+			if mid_dragging or Input.is_key_pressed(KEY_SPACE):
+				_pan(mm.relative)
+			elif mm.ctrl_pressed and mm.shift_pressed:
+				_zoom(exp(mm.relative.y * 0.01))   # drag up = zoom in, drag down = zoom out
+			else:
+				yaw -= mm.relative.x * 0.01
+				pitch = clampf(pitch - mm.relative.y * 0.01, -1.5, 0.3)
+				_update_camera()
+		elif gizmo != null:
+			gizmo.update_hover(_to_viewport(mm.position), _pick_tolerance())
+
+
+## Mouse position in the preview box → pixel in the off-screen 3D render.
+func _to_viewport(p: Vector2) -> Vector2:
+	return p * Vector2(viewport.size) / preview_box.size.max(Vector2.ONE)
+
+
+## How close (in render pixels) the mouse must be to grab a handle.
+func _pick_tolerance() -> float:
+	return 9.0 * get_window().content_scale_factor
+
+
+# ---- gizmo <-> Transform tab ----
+
+func _set_gizmo_mode(m: String) -> void:
+	if gizmo == null:
+		return
+	gizmo.mode = m
+	gizmo.hover = ""
+	(gizmo_buttons[m] as Button).set_pressed_no_signal(true)
+	tabs.current_tab = 1   # Transform tab, so the numbers are visible while dragging
+
+
+func _on_snap_changed() -> void:
+	var f := gizmo_snap()
+	snap_info.text = "= move %.2f · scale %.2f · rotate %s°" % [f, f, str(snappedf(90.0 * f, 0.1))]
+	settings.set_value("ui", "snap", snap_select.selected)
+	settings.save(SETTINGS_PATH)
+
+
+func gizmo_snap() -> float:
+	return (snap_select.selected + 1) * 0.05
+
+
+func gizmo_uniform() -> bool:
+	return scale_lock.button_pressed
+
+
+func gizmo_values() -> Dictionary:
+	return {
+		"pos": Vector3(pos_spins[0].value, pos_spins[1].value, pos_spins[2].value),
+		"rot": Vector3(rot_spins[0].value, rot_spins[1].value, rot_spins[2].value),
+		"scl": Vector3(scale_spins[0].value, scale_spins[1].value, scale_spins[2].value),
+	}
+
+
+func gizmo_apply(p: Vector3, r: Vector3, s: Vector3) -> void:
+	for i in 3:
+		_set_num(pos_spins[i], snappedf(p[i], 0.0001))
+		_set_num(rot_spins[i], snappedf(r[i], 0.01))
+		_set_num(scale_spins[i], snappedf(s[i], 0.0001))
+	_apply_transform()
 
 
 ## Move the orbit centre so the scene follows the mouse.

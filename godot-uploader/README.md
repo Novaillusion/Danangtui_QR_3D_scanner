@@ -21,6 +21,16 @@ The token is stored only on this PC (in Godot's user data folder, `user://settin
 The app opens maximized and picks an interface size from your screen (resolution and Windows display
 scaling). Change it in **Settings → Interface size**, or with **Ctrl +** / **Ctrl −** (**Ctrl 0** = automatic).
 
+## Transform gizmo
+Above the preview: **Move (W)**, **Rotate (E)**, **Scale (R)**.
+- Move: drag the red/green/blue arrows (X/Y/Z) or the yellow square (slide along the ground).
+- Rotate: drag a ring – each ring changes one Rotation value in the Transform tab.
+- Scale: drag an axis cube, or the white centre cube for uniform scale (drag up = bigger).
+  With *Uniform scale* ticked, axis cubes scale evenly too.
+- Hold **Shift** while dragging for 10× slower, precise changes.
+- Hold **Ctrl** while dragging to snap. Snap size is chosen next to the buttons (5–100 %):
+  move and scale snap to that fraction of the QR/picture width, rotation to that fraction of 90°.
+
 ## Preview controls
 | action | how |
 |---|---|
