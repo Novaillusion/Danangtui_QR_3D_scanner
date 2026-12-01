@@ -19,6 +19,7 @@ const DEFAULT_CHROMA := {"enabled": false, "color": "#00ff00", "similarity": 0.4
 const PreviewServer = preload("res://preview_server.gd")
 const Gizmo = preload("res://gizmo.gd")
 const UI_SCALES := [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]   # 0 = automatic
+const UNDO_LIMIT := 10                 # transform undo steps kept
 const TAB_CONTENT := 0
 const TAB_LIGHTING := 2
 const TAB_MATERIAL := 3
@@ -122,6 +123,13 @@ var ui_scale_pref := 0.0              # 0 = automatic (from the screen), else a 
 var ui_scale_select: OptionButton
 var gizmo = null                      # transform gizmo in the 3D preview (gizmo.gd)
 var gizmo_dragging := false
+var undo_stack: Array = []            # earlier transform states (newest last)
+var redo_stack: Array = []
+var last_committed := {}              # transform state after the last finished change
+var change_open := false              # a change (drag / burst of edits) is in progress
+var edit_timer: Timer                 # groups quick slider/number edits into one undo step
+var undo_btn: Button
+var redo_btn: Button
 var gizmo_buttons := {}               # mode -> Button
 var snap_select: OptionButton
 var snap_info: Label
@@ -232,6 +240,21 @@ func _build_ui() -> void:
 	shift_lbl.text = "· hold Shift: precise"
 	shift_lbl.modulate = Color(1, 1, 1, 0.6)
 	bar.add_child(shift_lbl)
+	var sep2 := VSeparator.new()
+	bar.add_child(sep2)
+	undo_btn = _button("Undo", _undo)
+	undo_btn.tooltip_text = "Undo transform change (Ctrl+Z)"
+	undo_btn.focus_mode = Control.FOCUS_NONE
+	bar.add_child(undo_btn)
+	redo_btn = _button("Redo", _redo)
+	redo_btn.tooltip_text = "Redo (Ctrl+Y or Ctrl+Shift+Z)"
+	redo_btn.focus_mode = Control.FOCUS_NONE
+	bar.add_child(redo_btn)
+	edit_timer = Timer.new()
+	edit_timer.one_shot = true
+	edit_timer.wait_time = 0.7
+	edit_timer.timeout.connect(_end_change)
+	add_child(edit_timer)
 
 	var view := TextureRect.new()
 	view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -413,6 +436,7 @@ func _build_transform_tab() -> void:
 	scale_lock = CheckBox.new()
 	scale_lock.text = "Uniform scale"
 	scale_lock.button_pressed = true
+	scale_lock.toggled.connect(func(_on): _note_edit())
 	_row(grid, "", scale_lock)
 	for i in 3:
 		var axis := i
@@ -817,6 +841,13 @@ func _shortcut_input(event: InputEvent) -> void:
 		KEY_0, KEY_KP_0:
 			ui_scale_pref = 0.0
 			_save_ui_scale()
+		KEY_Z:
+			if k.shift_pressed:
+				_redo()
+			else:
+				_undo()
+		KEY_Y:
+			_redo()
 		_:
 			return
 	get_viewport().set_input_as_handled()
@@ -943,6 +974,7 @@ func _load_entry_to_ui(entry: Dictionary) -> void:
 		_set_num(scale_spins[i], float(sca[i]))
 	scale_lock.set_pressed_no_signal(not (sc is Array) or (sca[0] == sca[1] and sca[1] == sca[2]))
 	_apply_transform()
+	_clear_history()
 
 	# lighting
 	var lighting: Dictionary = entry.get("lighting", {})
@@ -1318,10 +1350,12 @@ func _on_texture_picked(path: String) -> void:
 # =====================================================================
 
 func _on_transform_changed(_v: float) -> void:
+	_note_edit()
 	_apply_transform()
 
 
 func _on_scale_changed(axis: int, v: float) -> void:
+	_note_edit()
 	if scale_lock.button_pressed:
 		for i in 3:
 			if i != axis:
@@ -1329,13 +1363,116 @@ func _on_scale_changed(axis: int, v: float) -> void:
 	_apply_transform()
 
 
+# ---- transform undo / redo ----
+
+func _snapshot() -> Dictionary:
+	return {
+		"pos": Vector3(pos_spins[0].value, pos_spins[1].value, pos_spins[2].value),
+		"rot": Vector3(rot_spins[0].value, rot_spins[1].value, rot_spins[2].value),
+		"scl": Vector3(scale_spins[0].value, scale_spins[1].value, scale_spins[2].value),
+		"uniform": scale_lock.button_pressed,
+	}
+
+
+func _restore(s: Dictionary) -> void:
+	var p: Vector3 = s["pos"]
+	var r: Vector3 = s["rot"]
+	var c: Vector3 = s["scl"]
+	for i in 3:
+		_set_num(pos_spins[i], p[i])
+		_set_num(rot_spins[i], r[i])
+		_set_num(scale_spins[i], c[i])
+	scale_lock.set_pressed_no_signal(bool(s["uniform"]))
+	_apply_transform()
+
+
+## A slider / number edit: the first one of a burst opens an undo step, which closes 0.7 s later.
+func _note_edit() -> void:
+	_begin_change()
+	edit_timer.start()
+
+
+func _begin_change() -> void:
+	if change_open:
+		return
+	change_open = true
+	if last_committed.is_empty():
+		last_committed = _snapshot()
+	if undo_stack.is_empty() or undo_stack.back() != last_committed:
+		undo_stack.append(last_committed)
+		if undo_stack.size() > UNDO_LIMIT:
+			undo_stack.pop_front()
+	redo_stack.clear()
+	_update_undo_buttons()
+
+
+func _end_change() -> void:
+	edit_timer.stop()
+	change_open = false
+	last_committed = _snapshot()
+	# a change that ended where it started isn't worth an undo step
+	if not undo_stack.is_empty() and undo_stack.back() == last_committed:
+		undo_stack.pop_back()
+	_update_undo_buttons()
+
+
+func _undo() -> void:
+	if gizmo_dragging:
+		return
+	if change_open:
+		_end_change()
+	if undo_stack.is_empty():
+		_set_status("Nothing to undo.")
+		return
+	redo_stack.append(_snapshot())
+	last_committed = undo_stack.pop_back()
+	_restore(last_committed)
+	_update_undo_buttons()
+	_set_status("Undo (%d more step(s) available)." % undo_stack.size())
+
+
+func _redo() -> void:
+	if gizmo_dragging:
+		return
+	if change_open:
+		_end_change()
+	if redo_stack.is_empty():
+		_set_status("Nothing to redo.")
+		return
+	undo_stack.append(_snapshot())
+	if undo_stack.size() > UNDO_LIMIT:
+		undo_stack.pop_front()
+	last_committed = redo_stack.pop_back()
+	_restore(last_committed)
+	_update_undo_buttons()
+	_set_status("Redo.")
+
+
+func _clear_history() -> void:
+	undo_stack.clear()
+	redo_stack.clear()
+	change_open = false
+	if edit_timer != null:
+		edit_timer.stop()
+	last_committed = _snapshot()
+	_update_undo_buttons()
+
+
+func _update_undo_buttons() -> void:
+	if undo_btn != null:
+		undo_btn.disabled = undo_stack.is_empty()
+		redo_btn.disabled = redo_stack.is_empty()
+
+
 func _reset_transform() -> void:
+	_begin_change()
 	for i in 3:
 		_set_num(pos_spins[i], 0.0)
 		_set_num(rot_spins[i], 0.0)
 		_set_num(scale_spins[i], 1.0)
 	scale_lock.set_pressed_no_signal(true)
 	_apply_transform()
+	_end_change()
 
 
 ## Same as the website: wrap.position, wrap.rotation (XYZ order, degrees), wrap.scale.
@@ -2055,11 +2192,13 @@ func _on_preview_input(ev: InputEvent) -> void:
 				if not Input.is_key_pressed(KEY_SPACE) and gizmo != null \
 						and gizmo.begin_drag(_to_viewport(mb.position), _pick_tolerance()):
 					gizmo_dragging = true
+					_begin_change()
 					return
 				dragging = true
 			else:
 				if gizmo_dragging:
 					gizmo.end_drag()
+					_end_change()
 					gizmo_dragging = false
 				dragging = false
 		elif mb.button_index == MOUSE_BUTTON_MIDDLE:

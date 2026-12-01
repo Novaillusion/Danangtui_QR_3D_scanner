@@ -27,6 +27,8 @@ Above the preview: **Move (W)**, **Rotate (E)**, **Scale (R)**.
 - Rotate: drag a ring – each ring changes one Rotation value in the Transform tab.
 - Scale: drag an axis cube, or the white centre cube for uniform scale (drag up = bigger).
   With *Uniform scale* ticked, axis cubes scale evenly too.
+- **Undo / Redo** (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z) for the last 10 transform changes. Each gizmo drag
+  is one step; quick slider/number edits within 0.7 s count as one step.
 - Hold **Shift** while dragging for 10× slower, precise changes.
 - Hold **Ctrl** while dragging to snap. Snap size is chosen next to the buttons (5–100 %):
   move and scale snap to that fraction of the QR/picture width, rotation to that fraction of 90°.
