@@ -319,30 +319,68 @@ function fetchModel(file) {
 // ---------- Video content ----------
 let currentVideo = null, currentVideoEntry = null;
 const videoEls = new Map();            // file -> <video>
-function getVideoEl(file) {
+const videoBlobs = new Map();          // file -> Promise<object URL of the fully downloaded video>
+const VIDEO_PAUSE_AFTER_MS = 1500;     // keep playing through short tracking drop-outs
+
+// Download the whole video before playing it. Streaming from the website makes playback freeze
+// whenever the phone's connection is slower than the video (and again on every loop).
+function fetchVideo(file) {
+  if (!videoBlobs.has(file)) {
+    const p = (async () => {
+      const res = await fetch(file);
+      if (!res.ok) throw new Error('video ' + res.status);
+      const total = +res.headers.get('content-length') || 0;
+      let blob;
+      if (res.body && total) {
+        const reader = res.body.getReader();
+        const parts = [];
+        let got = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          parts.push(value); got += value.length;
+          loadProgress.set(file, Math.min(0.99, got / total));
+        }
+        blob = new Blob(parts, { type: res.headers.get('content-type') || 'video/mp4' });
+      } else {
+        blob = await res.blob();
+      }
+      loadProgress.set(file, 1);
+      return URL.createObjectURL(blob);
+    })();
+    videoBlobs.set(file, p.catch((e) => { videoBlobs.delete(file); throw e; }));
+  }
+  return videoBlobs.get(file);
+}
+
+// Hidden holder in the page: some phone browsers decode videos that aren't in the page at low priority.
+const videoHolder = document.createElement('div');
+videoHolder.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none;overflow:hidden;z-index:-1';
+document.body.appendChild(videoHolder);
+
+async function getVideoEl(file) {
   if (!videoEls.has(file)) {
+    const url = await fetchVideo(file);
     const v = document.createElement('video');
-    v.crossOrigin = 'anonymous';
     v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
     v.muted = true; v.preload = 'auto';
-    v.src = file;
-    v.addEventListener('progress', () => {
-      try { if (v.duration && v.buffered.length) loadProgress.set(file, v.buffered.end(v.buffered.length - 1) / v.duration); } catch {}
-    });
+    v.style.cssText = 'width:2px;height:2px';
+    v.src = url;
+    videoHolder.appendChild(v);
     videoEls.set(file, v);
   }
   return videoEls.get(file);
 }
 function videoReady(v) {
   return new Promise((resolve, reject) => {
-    if (v.readyState >= 2) return resolve();
-    v.addEventListener('loadeddata', () => resolve(), { once: true });
+    if (v.readyState >= 3) return resolve();
+    v.addEventListener('canplay', () => resolve(), { once: true });
     v.addEventListener('error', () => reject(new Error('video failed to load')), { once: true });
     v.load();
   });
 }
 async function buildVideo(entry) {
-  const v = getVideoEl(entry.video);
+  const v = await getVideoEl(entry.video);
   v.loop = entry.loop !== false;
   await videoReady(v);
   const tex = new THREE.VideoTexture(v);
@@ -435,6 +473,9 @@ async function showModelFor(key) {
 async function preloadAll() {
   for (const entry of Object.values(config.models)) {
     if (entry.type !== 'video' && entry.file && entry.file !== 'builtin') { try { await fetchModel(entry.file); } catch {} }
+  }
+  for (const entry of Object.values(config.models)) {
+    if (entry.type === 'video' && entry.video) { try { await fetchVideo(entry.video); } catch {} }
   }
 }
 
@@ -784,11 +825,12 @@ function frame() {
     setStatus('Looking for a code or picture…', false);
   }
 
-  // Videos play only while their code/picture is in view.
+  // Videos play while their code/picture is in view, and keep going through short drop-outs
+  // (fast movement, reflections) so they don't stutter; they pause once it's really gone.
   if (currentVideo) {
     const show = tracking && modelReady;
     if (show && currentVideo.paused) currentVideo.play().catch(() => {});
-    else if (!show && !currentVideo.paused) currentVideo.pause();
+    else if (!show && !currentVideo.paused && now - lastSeen > VIDEO_PAUSE_AFTER_MS) currentVideo.pause();
   }
 
   modelHolder.scale.setScalar(userScale);
