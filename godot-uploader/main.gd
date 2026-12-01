@@ -17,6 +17,7 @@ const VIDEO_EXTS := ["mp4", "webm", "mov", "m4v"]
 ## Same defaults as the website (chroma.js → DEFAULT_CHROMA).
 const DEFAULT_CHROMA := {"enabled": false, "color": "#00ff00", "similarity": 0.4, "smoothness": 0.08, "spill": 0.1}
 const PreviewServer = preload("res://preview_server.gd")
+const UI_SCALES := [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]   # 0 = automatic
 const TAB_CONTENT := 0
 const TAB_LIGHTING := 2
 const TAB_MATERIAL := 3
@@ -115,7 +116,9 @@ var model_root: Node3D      # fitted model: 0.9 of the QR width, standing on the
 var anim_player: AnimationPlayer
 var dragging := false       # left button held in the view
 var mid_dragging := false   # middle button held (pans)
-var preview_box: SubViewportContainer
+var preview_box: TextureRect        # shows the 3D preview, rendered off-screen at full resolution
+var ui_scale_pref := 0.0              # 0 = automatic (from the screen), else a fixed interface size
+var ui_scale_select: OptionButton
 var progress_bar: ProgressBar
 var progress_total := 1     # steps in the current upload/update
 var progress_done := 0      # finished steps
@@ -187,21 +190,29 @@ func _build_ui() -> void:
 	split2.add_child(center)
 	form_title = _title("New model")
 	center.add_child(form_title)
-	var svc := SubViewportContainer.new()
-	svc.stretch = true
-	svc.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	svc.custom_minimum_size = Vector2(380, 300)
-	svc.gui_input.connect(_on_preview_input)
+	# The 3D view renders off-screen at the real pixel size of this box (stays sharp at any
+	# interface size) and is shown through a TextureRect.
+	var view := TextureRect.new()
+	view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	view.stretch_mode = TextureRect.STRETCH_SCALE
+	view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	view.custom_minimum_size = Vector2(380, 300)
+	view.mouse_filter = Control.MOUSE_FILTER_STOP
+	view.gui_input.connect(_on_preview_input)
 	# The view takes keyboard focus while the mouse is over it, so holding Space pans the view
 	# instead of "pressing" whatever button had focus.
-	svc.focus_mode = Control.FOCUS_ALL
-	svc.mouse_entered.connect(func(): svc.grab_focus())
-	preview_box = svc
-	center.add_child(svc)
+	view.focus_mode = Control.FOCUS_ALL
+	view.mouse_entered.connect(func(): view.grab_focus())
+	view.resized.connect(_resize_preview)
+	preview_box = view
+	center.add_child(view)
 	viewport = SubViewport.new()
 	viewport.own_world_3d = true
 	viewport.msaa_3d = Viewport.MSAA_4X
-	svc.add_child(viewport)
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	viewport.size = Vector2i(800, 600)
+	add_child(viewport)
+	view.texture = viewport.get_texture()
 	_build_preview_scene()
 	var hint := Label.new()
 	hint.text = "Drag: orbit · Space + drag or middle-drag: pan · Ctrl + Shift + drag or scroll: zoom · F: reset view\n" \
@@ -571,6 +582,14 @@ func _build_dialogs() -> void:
 	_row(sgrid, "Access token", s_token)
 	s_site = LineEdit.new()
 	_row(sgrid, "Website URL", s_site)
+	ui_scale_select = OptionButton.new()
+	for s in UI_SCALES:
+		ui_scale_select.add_item("Automatic" if s == 0.0 else "%d%%" % int(round(s * 100.0)))
+	ui_scale_select.item_selected.connect(func(i):
+		ui_scale_pref = UI_SCALES[i]
+		_save_ui_scale()
+	)
+	_row(sgrid, "Interface size", ui_scale_select)
 	var help := Label.new()
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.custom_minimum_size.x = 540
@@ -691,6 +710,81 @@ func _load_settings() -> void:
 	gh.branch = settings.get_value("github", "branch", "main")
 	gh.token = settings.get_value("github", "token", "")
 	site_url = _with_slash(settings.get_value("site", "url", DEFAULT_SITE))
+	ui_scale_pref = float(settings.get_value("ui", "scale", 0.0))
+	_apply_ui_scale()
+
+
+# ---- interface size (bigger screens) ----
+
+## Interface size that suits the screen: follows Windows display scaling (DPI) and screen resolution.
+func _auto_ui_scale() -> float:
+	var screen := DisplayServer.window_get_current_screen()
+	var dpi_scale := DisplayServer.screen_get_dpi(screen) / 96.0
+	var size_scale := DisplayServer.screen_get_size(screen).y / 1080.0
+	var s := maxf(maxf(dpi_scale, size_scale), DisplayServer.screen_get_scale(screen))
+	return clampf(snappedf(s, 0.125), 1.0, 3.0)
+
+
+func _apply_ui_scale() -> void:
+	var s := ui_scale_pref if ui_scale_pref > 0.0 else _auto_ui_scale()
+	get_window().content_scale_factor = s
+	_resize_preview()
+	if ui_scale_select != null:
+		ui_scale_select.set_item_text(0, "Automatic (%d%%)" % int(round(_auto_ui_scale() * 100.0)))
+		var idx := UI_SCALES.find(ui_scale_pref)
+		ui_scale_select.select(idx if idx >= 0 else 0)
+
+
+func _save_ui_scale() -> void:
+	_apply_ui_scale()
+	settings.set_value("ui", "scale", ui_scale_pref)
+	settings.save(SETTINGS_PATH)
+	_set_status("Interface size: %d%% (Ctrl + / Ctrl − to change, Ctrl 0 for automatic)." % int(round(get_window().content_scale_factor * 100.0)))
+
+
+## Step to the next bigger/smaller size in the Interface size list.
+func _step_ui_scale(direction: int) -> void:
+	var cur := get_window().content_scale_factor
+	var sizes := UI_SCALES.slice(1)   # without "automatic"
+	var pick: float = sizes[0] if direction < 0 else sizes[sizes.size() - 1]
+	if direction > 0:
+		for s in sizes:
+			if s > cur + 0.01:
+				pick = s
+				break
+	else:
+		for i in range(sizes.size() - 1, -1, -1):
+			if sizes[i] < cur - 0.01:
+				pick = sizes[i]
+				break
+	ui_scale_pref = pick
+	_save_ui_scale()
+
+
+## Ctrl + / Ctrl − / Ctrl 0 change the interface size, like zoom in a browser.
+func _shortcut_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or not k.ctrl_pressed:
+		return
+	match k.keycode:
+		KEY_EQUAL, KEY_PLUS, KEY_KP_ADD:
+			_step_ui_scale(1)
+		KEY_MINUS, KEY_KP_SUBTRACT:
+			_step_ui_scale(-1)
+		KEY_0, KEY_KP_0:
+			ui_scale_pref = 0.0
+			_save_ui_scale()
+		_:
+			return
+	get_viewport().set_input_as_handled()
+
+
+## Keep the off-screen 3D render at the preview box's real pixel size.
+func _resize_preview() -> void:
+	if preview_box == null or viewport == null:
+		return
+	var px := preview_box.size * get_window().content_scale_factor
+	viewport.size = Vector2i(maxi(16, int(px.x)), maxi(16, int(px.y)))
 
 
 func _open_settings() -> void:
@@ -1917,7 +2011,7 @@ func _on_preview_input(ev: InputEvent) -> void:
 
 ## Move the orbit centre so the scene follows the mouse.
 func _pan(delta: Vector2) -> void:
-	var world_per_px := 2.0 * dist * tan(deg_to_rad(cam.fov) * 0.5) / maxf(1.0, float(viewport.size.y))
+	var world_per_px := 2.0 * dist * tan(deg_to_rad(cam.fov) * 0.5) / maxf(1.0, preview_box.size.y)
 	var b := cam.global_transform.basis
 	pivot.position += (-b.x * delta.x + b.y * delta.y) * world_per_px
 

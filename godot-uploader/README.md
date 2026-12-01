@@ -17,6 +17,10 @@ A small PC app that uploads 3D models to the QR AR website and links each one to
 
 The token is stored only on this PC (in Godot's user data folder, `user://settings.cfg`).
 
+## Interface size
+The app opens maximized and picks an interface size from your screen (resolution and Windows display
+scaling). Change it in **Settings → Interface size**, or with **Ctrl +** / **Ctrl −** (**Ctrl 0** = automatic).
+
 ## Preview controls
 | action | how |
 |---|---|
