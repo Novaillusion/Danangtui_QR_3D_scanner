@@ -5,11 +5,6 @@
       "name": "Duck",
       "file": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Duck/glTF-Binary/Duck.glb"
     },
-    "fox": {
-      "name": "Fox",
-      "file": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Fox/glTF-Binary/Fox.glb",
-      "animation": "Survey"
-    },
     "taratest": {
       "name": "Tara",
       "file": "models/taratest.glb",
