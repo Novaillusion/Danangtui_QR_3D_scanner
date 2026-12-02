@@ -17,6 +17,15 @@ A small PC app that uploads 3D models to the QR AR website and links each one to
 
 The token is stored only on this PC (in Godot's user data folder, `user://settings.cfg`).
 
+## Layout (Blender style)
+- **Top bar**: File / Edit / View / Help menus, and *Show QR*, *Delete*, **Upload to website** on the right.
+- **3D Viewport** (centre): tool strip on the left (Move / Rotate / Scale), navigation gizmo top-right
+  (click X/Y/Z to look along an axis, drag it to orbit), snap size, live video preview, undo/redo.
+- **Outliner** (top right): everything on the website (cube = 3D model, film = video). + New, Refresh, Settings.
+- **Properties** (bottom right): icon tabs on the left – Content, Transform, Lighting, Material, Video.
+  Number fields work like Blender's: drag left/right (Shift precise, Ctrl snap), click to type (maths ok).
+- **Status bar** (bottom): shortcuts, messages and upload progress.
+
 ## Interface size
 The app opens maximized and picks an interface size from your screen (resolution and Windows display
 scaling). Change it in **Settings → Interface size**, or with **Ctrl +** / **Ctrl −** (**Ctrl 0** = automatic).

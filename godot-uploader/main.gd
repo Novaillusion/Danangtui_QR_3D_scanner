@@ -18,6 +18,10 @@ const VIDEO_EXTS := ["mp4", "webm", "mov", "m4v"]
 const DEFAULT_CHROMA := {"enabled": false, "color": "#00ff00", "similarity": 0.4, "smoothness": 0.08, "spill": 0.1}
 const PreviewServer = preload("res://preview_server.gd")
 const Gizmo = preload("res://gizmo.gd")
+const UiStyle = preload("res://ui_style.gd")
+const BField = preload("res://bfield.gd")
+const NavGizmo = preload("res://navgizmo.gd")
+const PROP_ICONS := {"Content": "content", "Transform": "transform", "Lighting": "sun", "Material": "material", "Video": "film"}
 const UI_SCALES := [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]   # 0 = automatic
 const UNDO_LIMIT := 10                 # transform undo steps kept
 const TAB_CONTENT := 0
@@ -69,9 +73,9 @@ var pos_spins: Array = []
 var rot_spins: Array = []
 var scale_spins: Array = []
 var scale_lock: CheckBox
-var light_ui := {}          # lighting field -> SpinBox or ColorPickerButton
+var light_ui := {}          # lighting field -> number field or ColorPickerButton
 var mat_select: OptionButton
-var mat_ui := {}            # material field -> SpinBox or ColorPickerButton
+var mat_ui := {}            # material field -> number field or ColorPickerButton
 var mat_tex_label: Label
 var tabs: TabContainer
 var upload_btn: Button
@@ -133,6 +137,14 @@ var redo_btn: Button
 var gizmo_buttons := {}               # mode -> Button
 var snap_select: OptionButton
 var snap_info: Label
+var prop_buttons: Array = []          # Blender-style vertical tab strip of the properties editor
+var prop_group := ButtonGroup.new()
+var prop_strip: VBoxContainer
+var prop_title: Label
+var file_menu: PopupMenu
+var toast: PanelContainer             # message box at the bottom of the viewport
+var toast_label: Label
+var toast_gen := 0
 var progress_bar: ProgressBar
 var progress_total := 1     # steps in the current upload/update
 var progress_done := 0      # finished steps
@@ -164,89 +176,157 @@ func _ready() -> void:
 # =====================================================================
 
 func _build_ui() -> void:
+	var th := UiStyle.build_theme()
+	theme = th
+	get_window().theme = th            # dialogs too
+
 	var bg := ColorRect.new()
-	bg.color = Color("1b1f2a")
+	bg.color = UiStyle.C_GAP
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
+	var root := VBoxContainer.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_theme_constant_override("separation", 0)
+	add_child(root)
 
-	var margin := MarginContainer.new()
-	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	# ---------------- top bar: menus + main actions ----------------
+	var top := PanelContainer.new()
+	top.add_theme_stylebox_override("panel", UiStyle.box(UiStyle.C_HEADER, 0, 8, 3))
+	root.add_child(top)
+	var topbar := HBoxContainer.new()
+	topbar.add_theme_constant_override("separation", 2)
+	top.add_child(topbar)
+	var logo := TextureRect.new()
+	logo.texture = UiStyle.icon("qr", 48, Color("ffaf29"))
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	logo.custom_minimum_size = Vector2(26, 22)
+	topbar.add_child(logo)
+	file_menu = _menu(topbar, "File", [
+		["New content", _new_model, KEY_MASK_CTRL | KEY_N],
+		["Open model file…", func(): file_dialog.popup_centered_ratio(0.7), KEY_MASK_CTRL | KEY_O],
+		["Open video…", func(): video_dialog.popup_centered_ratio(0.7), 0],
+		["Set trigger picture…", func(): target_dialog.popup_centered_ratio(0.7), 0],
+		null,
+		["Upload to website", _on_upload, KEY_MASK_CTRL | KEY_S],
+		["Show QR code", _on_show_qr, 0],
+		["Delete from website…", func(): confirm_delete.popup_centered(), 0],
+		null,
+		["Refresh list", _refresh, 0],
+		["Open website", func(): OS.shell_open(site_url), 0],
+		["Settings…", _open_settings, 0],
+		null,
+		["Quit", func(): get_tree().quit(), KEY_MASK_CTRL | KEY_Q],
+	])
+	file_menu.about_to_popup.connect(func():
+		file_menu.set_item_disabled(file_menu.get_item_index(6), selected_key == "" or busy)
+		file_menu.set_item_disabled(file_menu.get_item_index(7), selected_key == "" or busy)
+	)
+	_menu(topbar, "Edit", [
+		["Undo", _undo, KEY_MASK_CTRL | KEY_Z],
+		["Redo", _redo, KEY_MASK_CTRL | KEY_Y],
+		null,
+		["Reset transform", _reset_transform, 0],
+		null,
+		["Move tool", func(): _set_gizmo_mode("move"), KEY_W],
+		["Rotate tool", func(): _set_gizmo_mode("rotate"), KEY_E],
+		["Scale tool", func(): _set_gizmo_mode("scale"), KEY_R],
+	])
+	_menu(topbar, "View", [
+		["Reset view", _reset_view, KEY_F],
+		null,
+		["Front", func(): view_from(Vector3.BACK), 0],
+		["Back", func(): view_from(Vector3.FORWARD), 0],
+		["Right", func(): view_from(Vector3.RIGHT), 0],
+		["Left", func(): view_from(Vector3.LEFT), 0],
+		["Top", func(): view_from(Vector3.UP), 0],
+		null,
+		["Live video preview (browser)", _open_video_preview, 0],
+		null,
+		["Bigger interface", func(): _step_ui_scale(1), KEY_MASK_CTRL | KEY_EQUAL],
+		["Smaller interface", func(): _step_ui_scale(-1), KEY_MASK_CTRL | KEY_MINUS],
+		["Automatic interface size", _auto_interface_size, KEY_MASK_CTRL | KEY_0],
+	])
+	_menu(topbar, "Help", [
+		["Keyboard shortcuts", _show_shortcuts, 0],
+		["Instructions (GitHub)", func(): OS.shell_open("https://github.com/%s/%s/tree/main/godot-uploader" % [gh.repo_owner, gh.repo]), 0],
+	])
+	var tspacer := Control.new()
+	tspacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	topbar.add_child(tspacer)
+	var app_title := Label.new()
+	app_title.text = "QR 3D Uploader"
+	app_title.add_theme_color_override("font_color", UiStyle.C_TEXT_DIM)
+	topbar.add_child(app_title)
+	var tspacer2 := Control.new()
+	tspacer2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	topbar.add_child(tspacer2)
+	qr_btn = _icon_button("Show QR", "qr", _on_show_qr)
+	topbar.add_child(qr_btn)
+	delete_btn = _icon_button("Delete", "trash", func(): confirm_delete.popup_centered())
+	topbar.add_child(delete_btn)
+	upload_btn = _icon_button("Upload to website", "upload", _on_upload)
+	upload_btn.add_theme_stylebox_override("normal", UiStyle.box(UiStyle.C_ACCENT, 4, 12, 4))
+	upload_btn.add_theme_stylebox_override("hover", UiStyle.box(UiStyle.C_ACCENT_HOVER, 4, 12, 4))
+	upload_btn.add_theme_stylebox_override("pressed", UiStyle.box(UiStyle.C_ACCENT.darkened(0.2), 4, 12, 4))
+	upload_btn.tooltip_text = "Upload / save to the website (Ctrl+S)"
+	topbar.add_child(upload_btn)
+
+	# ---------------- main area ----------------
+	var area := MarginContainer.new()
+	area.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	for side in ["left", "right", "top", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 12)
-	add_child(margin)
-
+		area.add_theme_constant_override("margin_" + side, 4)
+	root.add_child(area)
 	var split := HSplitContainer.new()
-	margin.add_child(split)
+	area.add_child(split)
 
-	# ---- left: models on the website ----
-	var left := VBoxContainer.new()
-	left.custom_minimum_size.x = 250
-	split.add_child(left)
-	left.add_child(_title("Models on the website"))
-	model_list = ItemList.new()
-	model_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	model_list.item_selected.connect(_on_list_selected)
-	left.add_child(model_list)
-	var lrow := HBoxContainer.new()
-	left.add_child(lrow)
-	lrow.add_child(_button("+ New", _new_model))
-	lrow.add_child(_button("Refresh", _refresh))
-	lrow.add_child(_button("Settings", _open_settings))
-	left.add_child(_button("Open website", func(): OS.shell_open(site_url)))
+	# ---- 3D viewport (left, big) ----
+	var vp_panel := PanelContainer.new()
+	vp_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vp_panel.add_theme_stylebox_override("panel", UiStyle.box(UiStyle.C_HEADER, 6, 0, 0))
+	split.add_child(vp_panel)
+	var vp_box := VBoxContainer.new()
+	vp_box.add_theme_constant_override("separation", 0)
+	vp_panel.add_child(vp_box)
 
-	var split2 := HSplitContainer.new()
-	split2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	split.add_child(split2)
-
-	# ---- center: 3D preview ----
-	var center := VBoxContainer.new()
-	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	split2.add_child(center)
-	form_title = _title("New model")
-	center.add_child(form_title)
-	# The 3D view renders off-screen at the real pixel size of this box (stays sharp at any
-	# interface size) and is shown through a TextureRect.
+	var vhead := PanelContainer.new()
+	vhead.add_theme_stylebox_override("panel", UiStyle.box(UiStyle.C_HEADER, 6, 8, 3))
+	vp_box.add_child(vhead)
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 6)
-	center.add_child(bar)
-	var group := ButtonGroup.new()
-	for m in [["move", "Move (W)"], ["rotate", "Rotate (E)"], ["scale", "Scale (R)"]]:
-		var b := Button.new()
-		b.text = m[1]
-		b.toggle_mode = true
-		b.button_group = group
-		b.focus_mode = Control.FOCUS_NONE
-		var mode_name: String = m[0]
-		b.pressed.connect(func(): _set_gizmo_mode(mode_name))
-		bar.add_child(b)
-		gizmo_buttons[mode_name] = b
-	(gizmo_buttons["move"] as Button).button_pressed = true
-	var sep := VSeparator.new()
-	bar.add_child(sep)
+	vhead.add_child(bar)
+	var vtitle := Label.new()
+	vtitle.text = "3D Viewport"
+	vtitle.add_theme_color_override("font_color", UiStyle.C_TEXT_DIM)
+	bar.add_child(vtitle)
+	bar.add_child(VSeparator.new())
 	var snap_lbl := Label.new()
-	snap_lbl.text = "Snap (hold Ctrl):"
+	snap_lbl.text = "Snap"
 	bar.add_child(snap_lbl)
 	snap_select = OptionButton.new()
 	snap_select.focus_mode = Control.FOCUS_NONE
+	snap_select.tooltip_text = "Snap size while holding Ctrl"
 	for pct in range(5, 105, 5):
 		snap_select.add_item("%d%%" % pct)
 	snap_select.select(1)   # 10%
 	snap_select.item_selected.connect(func(_i): _on_snap_changed())
 	bar.add_child(snap_select)
 	snap_info = Label.new()
-	snap_info.modulate = Color(1, 1, 1, 0.6)
+	snap_info.add_theme_color_override("font_color", UiStyle.C_TEXT_DIM)
 	bar.add_child(snap_info)
-	var shift_lbl := Label.new()
-	shift_lbl.text = "· hold Shift: precise"
-	shift_lbl.modulate = Color(1, 1, 1, 0.6)
-	bar.add_child(shift_lbl)
-	var sep2 := VSeparator.new()
-	bar.add_child(sep2)
-	undo_btn = _button("Undo", _undo)
+	var vspacer := Control.new()
+	vspacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(vspacer)
+	var live_btn := _icon_button("Live preview", "play", _open_video_preview)
+	live_btn.tooltip_text = "Open the live video preview in your browser"
+	live_btn.focus_mode = Control.FOCUS_NONE
+	bar.add_child(live_btn)
+	undo_btn = _icon_button("", "undo", _undo)
 	undo_btn.tooltip_text = "Undo transform change (Ctrl+Z)"
 	undo_btn.focus_mode = Control.FOCUS_NONE
 	bar.add_child(undo_btn)
-	redo_btn = _button("Redo", _redo)
+	redo_btn = _icon_button("", "redo", _redo)
 	redo_btn.tooltip_text = "Redo (Ctrl+Y or Ctrl+Shift+Z)"
 	redo_btn.focus_mode = Control.FOCUS_NONE
 	bar.add_child(redo_btn)
@@ -256,11 +336,17 @@ func _build_ui() -> void:
 	edit_timer.timeout.connect(_end_change)
 	add_child(edit_timer)
 
+	# the view: rendered off-screen at real pixel size (stays sharp), shown through a TextureRect,
+	# with overlays on top (tool strip, title, navigation gizmo, messages)
+	var stack := Control.new()
+	stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stack.clip_contents = true
+	stack.custom_minimum_size = Vector2(380, 300)
+	vp_box.add_child(stack)
 	var view := TextureRect.new()
+	view.set_anchors_preset(Control.PRESET_FULL_RECT)
 	view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	view.stretch_mode = TextureRect.STRETCH_SCALE
-	view.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	view.custom_minimum_size = Vector2(380, 300)
 	view.mouse_filter = Control.MOUSE_FILTER_STOP
 	view.gui_input.connect(_on_preview_input)
 	# The view takes keyboard focus while the mouse is over it, so holding Space pans the view
@@ -269,7 +355,7 @@ func _build_ui() -> void:
 	view.mouse_entered.connect(func(): view.grab_focus())
 	view.resized.connect(_resize_preview)
 	preview_box = view
-	center.add_child(view)
+	stack.add_child(view)
 	viewport = SubViewport.new()
 	viewport.own_world_3d = true
 	viewport.msaa_3d = Viewport.MSAA_4X
@@ -278,67 +364,274 @@ func _build_ui() -> void:
 	add_child(viewport)
 	view.texture = viewport.get_texture()
 	_build_preview_scene()
-	var hint := Label.new()
-	hint.text = "Drag: orbit · Space + drag or middle-drag: pan · Ctrl + Shift + drag or scroll: zoom · F: reset view\n" \
-		+ "The square is the QR code (1 unit wide). Drop .glb/.fbx models or images onto this window."
-	hint.modulate = Color(1, 1, 1, 0.55)
-	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	center.add_child(hint)
 
-	# ---- right: inspector ----
-	var right := VBoxContainer.new()
-	right.custom_minimum_size.x = 390
-	right.add_theme_constant_override("separation", 8)
-	split2.add_child(right)
+	form_title = Label.new()
+	form_title.position = Vector2(58, 10)
+	form_title.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))
+	form_title.add_theme_font_size_override("font_size", 15)
+	form_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stack.add_child(form_title)
+
+	var tools_panel := PanelContainer.new()
+	tools_panel.add_theme_stylebox_override("panel", UiStyle.box(Color(UiStyle.C_HEADER, 0.92), 6, 3, 3))
+	tools_panel.position = Vector2(8, 10)
+	stack.add_child(tools_panel)
+	var tools := VBoxContainer.new()
+	tools.add_theme_constant_override("separation", 2)
+	tools_panel.add_child(tools)
+	var group := ButtonGroup.new()
+	for m in [["move", "move", "Move (W)"], ["rotate", "rotate", "Rotate (E)"], ["scale", "scale", "Scale (R)"]]:
+		var b := Button.new()
+		b.icon = UiStyle.icon(m[1])
+		b.tooltip_text = m[2]
+		b.toggle_mode = true
+		b.button_group = group
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(34, 32)
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		var mode_name: String = m[0]
+		b.pressed.connect(func(): _set_gizmo_mode(mode_name))
+		tools.add_child(b)
+		gizmo_buttons[mode_name] = b
+	(gizmo_buttons["move"] as Button).button_pressed = true
+
+	var nav = NavGizmo.new()
+	nav.host = self
+	nav.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	nav.offset_left = -108
+	nav.offset_right = -8
+	nav.offset_top = 8
+	nav.offset_bottom = 108
+	stack.add_child(nav)
+
+	toast = PanelContainer.new()
+	toast.add_theme_stylebox_override("panel", UiStyle.box(Color(0.1, 0.1, 0.1, 0.92), 6, 12, 8, Color(1, 1, 1, 0.08)))
+	toast.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	toast.offset_left = 60
+	toast.offset_right = -60
+	toast.offset_top = -90
+	toast.offset_bottom = -12
+	toast.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast.visible = false
+	stack.add_child(toast)
+	toast_label = Label.new()
+	toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	toast.add_child(toast_label)
+
+	# ---- right column: outliner (top) + properties (bottom) ----
+	var right := VSplitContainer.new()
+	right.custom_minimum_size.x = 420
+	split.add_child(right)
+
+	var outliner := PanelContainer.new()
+	outliner.custom_minimum_size.y = 170
+	right.add_child(outliner)
+	var ob := VBoxContainer.new()
+	ob.add_theme_constant_override("separation", 0)
+	outliner.add_child(ob)
+	var ohead := PanelContainer.new()
+	ohead.add_theme_stylebox_override("panel", UiStyle.box(UiStyle.C_HEADER, 6, 8, 3))
+	ob.add_child(ohead)
+	var orow := HBoxContainer.new()
+	ohead.add_child(orow)
+	var olabel := Label.new()
+	olabel.text = "Outliner · on the website"
+	olabel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	orow.add_child(olabel)
+	var new_btn := _icon_button("", "plus", _new_model)
+	new_btn.tooltip_text = "New content (Ctrl+N)"
+	new_btn.focus_mode = Control.FOCUS_NONE
+	orow.add_child(new_btn)
+	var ref_btn := _icon_button("", "refresh", _refresh)
+	ref_btn.tooltip_text = "Refresh the list from the website"
+	ref_btn.focus_mode = Control.FOCUS_NONE
+	orow.add_child(ref_btn)
+	var set_btn := _icon_button("", "settings", _open_settings)
+	set_btn.tooltip_text = "Settings"
+	set_btn.focus_mode = Control.FOCUS_NONE
+	orow.add_child(set_btn)
+	model_list = ItemList.new()
+	model_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	model_list.fixed_icon_size = Vector2i(16, 16)
+	model_list.item_selected.connect(_on_list_selected)
+	ob.add_child(model_list)
+
+	var props := PanelContainer.new()
+	props.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right.add_child(props)
+	var pb := HBoxContainer.new()
+	pb.add_theme_constant_override("separation", 0)
+	props.add_child(pb)
+	var strip_panel := PanelContainer.new()
+	strip_panel.add_theme_stylebox_override("panel", UiStyle.box(UiStyle.C_HEADER, 6, 3, 6))
+	pb.add_child(strip_panel)
+	prop_strip = VBoxContainer.new()
+	prop_strip.add_theme_constant_override("separation", 3)
+	strip_panel.add_child(prop_strip)
+	var pcol := VBoxContainer.new()
+	pcol.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pcol.add_theme_constant_override("separation", 0)
+	pb.add_child(pcol)
+	var phead := PanelContainer.new()
+	phead.add_theme_stylebox_override("panel", UiStyle.box(UiStyle.C_HEADER, 0, 10, 4))
+	pcol.add_child(phead)
+	prop_title = Label.new()
+	phead.add_child(prop_title)
 	tabs = TabContainer.new()
+	tabs.tabs_visible = false
 	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right.add_child(tabs)
+	tabs.add_theme_stylebox_override("panel", UiStyle.box(UiStyle.C_AREA, 0, 0, 0))
+	tabs.tab_changed.connect(func(_i): _sync_prop_strip())
+	pcol.add_child(tabs)
 	_build_model_tab()
 	_build_transform_tab()
 	_build_lighting_tab()
 	_build_material_tab()
 	_build_video_tab()
+	_sync_prop_strip()
 
-	var brow := HBoxContainer.new()
-	brow.add_theme_constant_override("separation", 6)
-	right.add_child(brow)
-	upload_btn = _button("Upload to website", _on_upload)
-	upload_btn.custom_minimum_size = Vector2(170, 38)
-	brow.add_child(upload_btn)
-	qr_btn = _button("Show QR", _on_show_qr)
-	brow.add_child(qr_btn)
-	delete_btn = _button("Delete", func(): confirm_delete.popup_centered())
-	brow.add_child(delete_btn)
+	# ---------------- status bar ----------------
+	var sbar := PanelContainer.new()
+	sbar.add_theme_stylebox_override("panel", UiStyle.box(UiStyle.C_HEADER, 0, 10, 3))
+	root.add_child(sbar)
+	var srow := HBoxContainer.new()
+	srow.add_theme_constant_override("separation", 12)
+	sbar.add_child(srow)
+	var keys := Label.new()
+	keys.text = "LMB Orbit · Space+LMB / MMB Pan · Wheel / Ctrl+Shift+LMB Zoom · W E R Tools · Shift Precise · Ctrl Snap · F Reset view"
+	keys.add_theme_color_override("font_color", UiStyle.C_TEXT_DIM)
+	keys.clip_text = true
+	keys.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	keys.size_flags_stretch_ratio = 1.2
+	srow.add_child(keys)
+	status_label = Label.new()
+	status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	status_label.clip_text = true
+	status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	status_label.mouse_filter = Control.MOUSE_FILTER_PASS
+	srow.add_child(status_label)
 	progress_bar = ProgressBar.new()
 	progress_bar.min_value = 0
 	progress_bar.max_value = 100
 	progress_bar.show_percentage = true
-	progress_bar.custom_minimum_size.y = 22
+	progress_bar.custom_minimum_size = Vector2(220, 18)
+	progress_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	progress_bar.visible = false
-	right.add_child(progress_bar)
-	status_label = Label.new()
-	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status_label.custom_minimum_size = Vector2(380, 60)
-	right.add_child(status_label)
+	srow.add_child(progress_bar)
 
 	_build_dialogs()
 
 
+## A properties-editor tab (page) with a Blender-style panel holding a 2-column grid.
 func _tab(title: String) -> GridContainer:
 	var scroll := ScrollContainer.new()
 	scroll.name = title
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	tabs.add_child(scroll)
+	var pad := MarginContainer.new()
+	pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for side in ["left", "right", "top", "bottom"]:
+		pad.add_theme_constant_override("margin_" + side, 6)
+	scroll.add_child(pad)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", UiStyle.box(UiStyle.C_PANEL, 6, 10, 8))
+	pad.add_child(panel)
 	var box := VBoxContainer.new()
-	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(box)
+	box.add_theme_constant_override("separation", 8)
+	panel.add_child(box)
+	var head := Label.new()
+	head.text = title
+	head.add_theme_color_override("font_color", Color.WHITE)
+	box.add_child(head)
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 10)
-	grid.add_theme_constant_override("v_separation", 6)
+	grid.add_theme_constant_override("v_separation", 5)
 	box.add_child(grid)
+	# icon in the vertical tab strip
+	var idx := tabs.get_tab_count() - 1
+	var b := Button.new()
+	b.icon = UiStyle.icon(PROP_ICONS.get(title, "content"))
+	b.tooltip_text = title
+	b.toggle_mode = true
+	b.button_group = prop_group
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(32, 30)
+	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.pressed.connect(func(): tabs.current_tab = idx)
+	prop_strip.add_child(b)
+	prop_buttons.append(b)
 	return grid
+
+
+func _sync_prop_strip() -> void:
+	for i in prop_buttons.size():
+		var b: Button = prop_buttons[i]
+		b.visible = not tabs.is_tab_hidden(i)
+		b.set_pressed_no_signal(i == tabs.current_tab)
+	if tabs.current_tab >= 0 and prop_title != null:
+		prop_title.text = tabs.get_tab_title(tabs.current_tab)
+
+
+func _menu(bar: HBoxContainer, title: String, items: Array) -> PopupMenu:
+	var mb := MenuButton.new()
+	mb.text = title
+	mb.flat = true
+	mb.switch_on_hover = true
+	mb.focus_mode = Control.FOCUS_NONE
+	var pm := mb.get_popup()
+	for i in items.size():
+		var it = items[i]
+		if it == null:
+			pm.add_separator()
+			continue
+		pm.add_item(it[0], i, it[2] if it.size() > 2 else 0)
+	pm.id_pressed.connect(func(id): (items[id][1] as Callable).call())
+	bar.add_child(mb)
+	return pm
+
+
+func _icon_button(t: String, icon_name: String, cb: Callable) -> Button:
+	var b := _button(t, cb)
+	b.icon = UiStyle.icon(icon_name)
+	if t == "":
+		b.custom_minimum_size = Vector2(30, 0)
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	return b
+
+
+func _show_shortcuts() -> void:
+	_notify("Keyboard shortcuts",
+		"3D viewport (mouse over it)\n"
+		+ "  Left-drag: orbit   ·   Space + drag or middle-drag: pan   ·   Wheel or Ctrl+Shift+drag: zoom\n"
+		+ "  W / E / R: move / rotate / scale tool   ·   F: reset view\n"
+		+ "  While dragging a handle: Shift = precise, Ctrl = snap\n\n"
+		+ "Number fields: drag left/right (Shift precise, Ctrl snap), click to type – maths like 0.5*2 works\n\n"
+		+ "Ctrl+Z / Ctrl+Y: undo / redo transform   ·   Ctrl+S: upload   ·   Ctrl+N: new   ·   Ctrl+O: open model\n"
+		+ "Ctrl + / Ctrl − / Ctrl 0: interface size", false)
+
+
+func _auto_interface_size() -> void:
+	ui_scale_pref = 0.0
+	_save_ui_scale()
+
+
+## Navigation gizmo: look at the content from direction `d` (keeping the same distance).
+func view_from(d: Vector3) -> void:
+	d = d.normalized()
+	pitch = clampf(-asin(clampf(d.y, -1.0, 1.0)), -1.55, 1.55)
+	yaw = atan2(d.x, d.z)
+	_update_camera()
+
+
+func orbit_by(delta: Vector2) -> void:
+	yaw -= delta.x * 0.01
+	pitch = clampf(pitch - delta.y * 0.01, -1.55, 1.55)
+	_update_camera()
 
 
 func _build_model_tab() -> void:
@@ -433,6 +726,10 @@ func _build_transform_tab() -> void:
 		pos_spins.append(_num(grid, "Position " + "XYZ"[i], -5.0, 5.0, 0.001, 0.0, _on_transform_changed))
 	for i in 3:
 		rot_spins.append(_num(grid, "Rotation " + "XYZ"[i] + " (°)", -180.0, 180.0, 0.1, 0.0, _on_transform_changed))
+	for f in pos_spins:
+		f.snap_step = 0.1
+	for f in rot_spins:
+		f.snap_step = 15.0
 	scale_lock = CheckBox.new()
 	scale_lock.text = "Uniform scale"
 	scale_lock.button_pressed = true
@@ -562,6 +859,7 @@ func _set_content_type(t: String, refresh_preview: bool) -> void:
 	tabs.set_tab_hidden(TAB_LIGHTING, t == "video")   # videos are shown as filmed, without 3D lighting
 	if tabs.is_tab_hidden(tabs.current_tab):
 		tabs.current_tab = TAB_CONTENT
+	_sync_prop_strip()
 	if not refresh_preview:
 		return
 	if t == "video":
@@ -675,7 +973,7 @@ func _build_dialogs() -> void:
 func _title(t: String) -> Label:
 	var l := Label.new()
 	l.text = t
-	l.add_theme_font_size_override("font_size", 20)
+	l.add_theme_font_size_override("font_size", 15)
 	return l
 
 
@@ -686,55 +984,43 @@ func _button(t: String, cb: Callable) -> Button:
 	return b
 
 
+## Blender-style property row: dim, right-aligned label on the left, control on the right.
 func _row(grid: GridContainer, label_text: String, control: Control) -> Label:
 	var l := Label.new()
 	l.text = label_text
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	l.custom_minimum_size.x = 118
+	l.add_theme_color_override("font_color", UiStyle.C_TEXT_DIM)
 	grid.add_child(l)
 	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_child(control)
 	return l
 
 
-## Slider + number box. Returns the SpinBox; cb(value) is called only when the user changes it.
-func _num(grid: GridContainer, label_text: String, lo: float, hi: float, step: float, value: float, cb: Callable) -> SpinBox:
-	var row := HBoxContainer.new()
-	var slider := HSlider.new()
-	slider.min_value = lo
-	slider.max_value = hi
-	slider.step = step
-	slider.value = value
-	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var spin := SpinBox.new()
-	spin.min_value = lo
-	spin.max_value = hi
-	spin.step = step
-	spin.value = value
-	spin.allow_greater = true
-	spin.allow_lesser = true
-	spin.custom_minimum_size.x = 96
-	spin.set_meta("slider", slider)
-	slider.value_changed.connect(func(v): spin.value = v)
-	spin.value_changed.connect(func(v):
-		slider.set_value_no_signal(v)
-		cb.call(v)
-	)
-	row.add_child(slider)
-	row.add_child(spin)
-	_row(grid, label_text, row)
-	return spin
+## Blender-style number field (drag to change, click to type). cb(value) runs only on user changes.
+func _num(grid: GridContainer, label_text: String, lo: float, hi: float, step: float, value: float, cb: Callable) -> Range:
+	var f = BField.new()
+	f.min_value = lo
+	f.max_value = hi
+	f.step = step
+	f.allow_greater = true
+	f.allow_lesser = true
+	f.value = value
+	f.value_changed.connect(func(v): cb.call(v))
+	_row(grid, label_text, f)
+	return f
 
 
-func _set_num(spin: SpinBox, v: float) -> void:
-	spin.set_value_no_signal(v)
-	(spin.get_meta("slider") as HSlider).set_value_no_signal(v)
+func _set_num(field: Range, v: float) -> void:
+	field.set_value_no_signal(v)
+	field.queue_redraw()
 
 
 func _color(grid: GridContainer, label_text: String, value: Color, cb: Callable) -> ColorPickerButton:
 	var b := ColorPickerButton.new()
 	b.color = value
 	b.edit_alpha = false
-	b.custom_minimum_size = Vector2(80, 28)
+	b.custom_minimum_size = Vector2(80, 24)
 	b.color_changed.connect(func(c): cb.call(c))
 	_row(grid, label_text, b)
 	return b
@@ -746,7 +1032,18 @@ func _hex(c: Color) -> String:
 
 func _set_status(t: String, is_error: bool = false) -> void:
 	status_label.text = t
-	status_label.modulate = Color("ff8a80") if is_error else Color("cfe3ff")
+	status_label.tooltip_text = t
+	status_label.add_theme_color_override("font_color", Color("ff8a80") if is_error else UiStyle.C_TEXT)
+	# the full message also pops up briefly at the bottom of the viewport (the status bar is one line)
+	if toast != null:
+		toast_gen += 1
+		var gen := toast_gen
+		toast_label.text = t
+		toast_label.add_theme_color_override("font_color", Color("ff9a90") if is_error else UiStyle.C_TEXT)
+		toast.visible = true
+		await get_tree().create_timer(10.0 if is_error else 5.0).timeout
+		if gen == toast_gen:
+			toast.visible = false
 
 
 func _set_busy(on: bool) -> void:
@@ -848,6 +1145,14 @@ func _shortcut_input(event: InputEvent) -> void:
 				_undo()
 		KEY_Y:
 			_redo()
+		KEY_S:
+			_on_upload()
+		KEY_N:
+			_new_model()
+		KEY_O:
+			file_dialog.popup_centered_ratio(0.7)
+		KEY_Q:
+			get_tree().quit()
 		_:
 			return
 	get_viewport().set_input_as_handled()
@@ -921,7 +1226,8 @@ func _refresh() -> void:
 	keys.sort()
 	for key in keys:
 		var entry: Dictionary = models[key]
-		var idx := model_list.add_item("%s   (%s)" % [entry.get("name", key), key])
+		var idx := model_list.add_item("%s   (%s)" % [entry.get("name", key), key],
+			UiStyle.icon("film" if str(entry.get("type", "")) == "video" else "cube"))
 		model_list.set_item_metadata(idx, key)
 		if key == selected_key:
 			model_list.select(idx)
@@ -2062,7 +2368,7 @@ func _build_preview_scene() -> void:
 	var env_node := WorldEnvironment.new()
 	env = Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("2a3042")
+	env.background_color = UiStyle.C_VIEWPORT
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX   # same as the website
 	# neutral "studio" sky used only for reflections, like the website's RoomEnvironment
@@ -2080,6 +2386,28 @@ func _build_preview_scene() -> void:
 
 	sun = DirectionalLight3D.new()
 	viewport.add_child(sun)
+
+	# Blender-like grid floor: X axis red, Z axis blue, lines every 0.25 (stronger every 1)
+	var gmesh := ImmediateMesh.new()
+	var gmat := StandardMaterial3D.new()
+	gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	gmat.vertex_color_use_as_albedo = true
+	gmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gmesh.surface_begin(Mesh.PRIMITIVE_LINES, gmat)
+	for i in range(-24, 25):
+		var v := i * 0.25
+		var col := Color(1, 1, 1, 0.13) if i % 4 == 0 else Color(1, 1, 1, 0.06)
+		gmesh.surface_set_color(Color(0.93, 0.32, 0.32, 0.7) if i == 0 else col)
+		gmesh.surface_add_vertex(Vector3(-6, 0, v))
+		gmesh.surface_add_vertex(Vector3(6, 0, v))
+		gmesh.surface_set_color(Color(0.32, 0.55, 1.0, 0.7) if i == 0 else col)
+		gmesh.surface_add_vertex(Vector3(v, 0, -6))
+		gmesh.surface_add_vertex(Vector3(v, 0, 6))
+	gmesh.surface_end()
+	var grid_floor := MeshInstance3D.new()
+	grid_floor.mesh = gmesh
+	grid_floor.position.y = -0.006
+	viewport.add_child(grid_floor)
 
 	# white paper + QR code (1 x 1 unit, like on the website)
 	var paper := MeshInstance3D.new()
@@ -2218,7 +2546,7 @@ func _on_preview_input(ev: InputEvent) -> void:
 				_zoom(exp(mm.relative.y * 0.01))   # drag up = zoom in, drag down = zoom out
 			else:
 				yaw -= mm.relative.x * 0.01
-				pitch = clampf(pitch - mm.relative.y * 0.01, -1.5, 0.3)
+				pitch = clampf(pitch - mm.relative.y * 0.01, -1.55, 1.55)
 				_update_camera()
 		elif gizmo != null:
 			gizmo.update_hover(_to_viewport(mm.position), _pick_tolerance())
