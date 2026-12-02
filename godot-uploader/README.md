@@ -22,6 +22,8 @@ The token is stored only on this PC (in Godot's user data folder, `user://settin
 - **3D Viewport** (centre): tool strip on the left (Move / Rotate / Scale), navigation gizmo top-right
   (click X/Y/Z to look along an axis, drag it to orbit), snap size, live video preview, undo/redo.
 - **Outliner** (top right): everything on the website (cube = 3D model, film = video). + New, Refresh, Settings.
+  **Right-click** an item for *Rename…*, *Show QR code* and *Delete…* (or double-click / **F2** to rename,
+  **Delete** key to delete). Renaming keeps the QR key, so printed codes keep working.
 - **Properties** (bottom right): icon tabs on the left – Content, Transform, Lighting, Material, Video.
   Number fields work like Blender's: drag left/right (Shift precise, Ctrl snap), click to type (maths ok).
 - **Status bar** (bottom): shortcuts, messages and upload progress.

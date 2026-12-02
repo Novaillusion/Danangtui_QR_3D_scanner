@@ -145,6 +145,9 @@ var file_menu: PopupMenu
 var toast: PanelContainer             # message box at the bottom of the viewport
 var toast_label: Label
 var toast_gen := 0
+var list_menu: PopupMenu              # right-click menu of the outliner
+var rename_dialog: ConfirmationDialog
+var rename_edit: LineEdit
 var progress_bar: ProgressBar
 var progress_total := 1     # steps in the current upload/update
 var progress_done := 0      # finished steps
@@ -211,6 +214,7 @@ func _build_ui() -> void:
 		["Upload to website", _on_upload, KEY_MASK_CTRL | KEY_S],
 		["Show QR code", _on_show_qr, 0],
 		["Delete from website…", func(): confirm_delete.popup_centered(), 0],
+		["Rename…", _rename_selected, KEY_F2],
 		null,
 		["Refresh list", _refresh, 0],
 		["Open website", func(): OS.shell_open(site_url), 0],
@@ -221,6 +225,7 @@ func _build_ui() -> void:
 	file_menu.about_to_popup.connect(func():
 		file_menu.set_item_disabled(file_menu.get_item_index(6), selected_key == "" or busy)
 		file_menu.set_item_disabled(file_menu.get_item_index(7), selected_key == "" or busy)
+		file_menu.set_item_disabled(file_menu.get_item_index(8), selected_key == "" or busy)
 	)
 	_menu(topbar, "Edit", [
 		["Undo", _undo, KEY_MASK_CTRL | KEY_Z],
@@ -438,6 +443,8 @@ func _build_ui() -> void:
 	ohead.add_child(orow)
 	var olabel := Label.new()
 	olabel.text = "Outliner · on the website"
+	olabel.tooltip_text = "Right-click an item to rename or delete it. Double-click or F2 renames."
+	olabel.mouse_filter = Control.MOUSE_FILTER_PASS
 	olabel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	orow.add_child(olabel)
 	var new_btn := _icon_button("", "plus", _new_model)
@@ -456,6 +463,32 @@ func _build_ui() -> void:
 	model_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	model_list.fixed_icon_size = Vector2i(16, 16)
 	model_list.item_selected.connect(_on_list_selected)
+	model_list.allow_rmb_select = true
+	model_list.item_clicked.connect(_on_list_clicked)
+	model_list.item_activated.connect(func(_i): _rename_selected())      # double-click / Enter
+	model_list.gui_input.connect(func(e):
+		if e is InputEventKey and e.pressed and not e.echo and e.keycode == KEY_F2:
+			_rename_selected()
+			model_list.accept_event()
+		elif e is InputEventKey and e.pressed and not e.echo and e.keycode == KEY_DELETE and selected_key != "":
+			confirm_delete.popup_centered()
+			model_list.accept_event()
+	)
+	list_menu = PopupMenu.new()
+	list_menu.add_icon_item(UiStyle.icon("content"), "Rename…", 0, KEY_F2)
+	list_menu.add_icon_item(UiStyle.icon("qr"), "Show QR code", 1)
+	list_menu.add_separator()
+	list_menu.add_icon_item(UiStyle.icon("trash"), "Delete from website…", 2, KEY_DELETE)
+	list_menu.id_pressed.connect(func(id):
+		match id:
+			0:
+				_rename_selected()
+			1:
+				_on_show_qr()
+			2:
+				confirm_delete.popup_centered()
+	)
+	add_child(list_menu)
 	ob.add_child(model_list)
 
 	var props := PanelContainer.new()
@@ -918,6 +951,25 @@ func _build_dialogs() -> void:
 			_on_show_qr()
 	)
 	add_child(done_dialog)
+
+	rename_dialog = ConfirmationDialog.new()
+	rename_dialog.title = "Rename"
+	rename_dialog.ok_button_text = "Rename"
+	var rbox := VBoxContainer.new()
+	rbox.custom_minimum_size = Vector2(380, 0)
+	var rlbl := Label.new()
+	rlbl.text = "New name (the QR key stays the same, so printed codes keep working):"
+	rlbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rbox.add_child(rlbl)
+	rename_edit = LineEdit.new()
+	rename_edit.text_submitted.connect(func(_t):
+		rename_dialog.hide()
+		_rename_confirmed()
+	)
+	rbox.add_child(rename_edit)
+	rename_dialog.add_child(rbox)
+	rename_dialog.confirmed.connect(_rename_confirmed)
+	add_child(rename_dialog)
 
 	confirm_delete = ConfirmationDialog.new()
 	confirm_delete.title = "Delete model"
@@ -2302,6 +2354,65 @@ func _on_delete() -> void:
 	_progress_finish()
 	_set_status("'%s' was removed from the website." % key)
 	_notify("Deleted", "'%s' was removed from the website. Its printed QR codes will now show nothing." % key, false)
+
+
+# ---- outliner: right-click menu, rename ----
+
+func _on_list_clicked(index: int, at_position: Vector2, mouse_button: int) -> void:
+	if mouse_button != MOUSE_BUTTON_RIGHT:
+		return
+	model_list.select(index)
+	if str(model_list.get_item_metadata(index)) != selected_key:
+		_on_list_selected(index)
+	list_menu.set_item_disabled(list_menu.get_item_index(0), busy)
+	list_menu.set_item_disabled(list_menu.get_item_index(2), busy)
+	var p := model_list.get_screen_transform() * at_position
+	list_menu.popup(Rect2i(Vector2i(p), Vector2i.ZERO))
+
+
+func _rename_selected() -> void:
+	if selected_key == "" or busy:
+		return
+	rename_edit.text = str(models.get(selected_key, {}).get("name", selected_key))
+	rename_dialog.title = "Rename “%s”" % rename_edit.text
+	rename_dialog.popup_centered()
+	rename_edit.grab_focus()
+	rename_edit.select_all()
+
+
+func _rename_confirmed() -> void:
+	var key := selected_key
+	var new_name := rename_edit.text.strip_edges()
+	if key == "" or new_name == "" or busy:
+		return
+	if new_name == str(models.get(key, {}).get("name", "")):
+		return
+	_set_busy(true)
+	_set_status("Renaming '%s'…" % key)
+	for attempt in 4:
+		var mj: Dictionary = await gh.get_file("models.json")
+		if not mj["ok"]:
+			_fail("Could not read models.json: " + mj["error"])
+			return
+		var cfg = JSON.parse_string((mj["content"] as PackedByteArray).get_string_from_utf8())
+		if not (cfg is Dictionary) or not cfg.has("models") or not cfg["models"].has(key):
+			_fail("'%s' is no longer on the website – click Refresh." % key)
+			return
+		cfg["models"][key]["name"] = new_name
+		var put: Dictionary = await gh.put_file("models.json", (JSON.stringify(cfg, "  ", false) + "\n").to_utf8_buffer(),
+			"Rename '%s' to '%s'" % [key, new_name], mj["sha"])
+		if put["ok"]:
+			break
+		if put["code"] != 409 or attempt == 3:
+			_fail("Could not rename: " + put["error"])
+			return
+		await get_tree().create_timer(1.5 * (attempt + 1)).timeout
+	_set_busy(false)
+	if selected_key == key:
+		name_edit.text = new_name
+		form_title.text = "Edit: " + new_name
+	await _refresh()
+	_set_status("Renamed to '%s'. The website shows the new name in about a minute." % new_name)
 
 
 func _on_show_qr() -> void:
