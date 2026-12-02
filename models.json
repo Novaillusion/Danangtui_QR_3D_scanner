@@ -1,13 +1,6 @@
 {
   "baseUrl": "https://novaillusion.github.io/Danangtui_QR_3D_scanner/",
   "models": {
-    "crystal": {
-      "name": "Crystal",
-      "file": "builtin",
-      "scale": 1.0,
-      "rotationY": 0.0,
-      "offsetY": 0.0
-    },
     "duck": {
       "name": "Duck",
       "file": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Duck/glTF-Binary/Duck.glb"
