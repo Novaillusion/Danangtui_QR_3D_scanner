@@ -17,12 +17,6 @@
       "file": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Fox/glTF-Binary/Fox.glb",
       "animation": "Survey"
     },
-    "helmet": {
-      "name": "Helmet",
-      "file": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/DamagedHelmet/glTF-Binary/DamagedHelmet.glb",
-      "scale": 0.8,
-      "offsetY": 0.1
-    },
     "taratest": {
       "name": "Tara",
       "file": "models/taratest.glb",
