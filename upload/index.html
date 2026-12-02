@@ -117,6 +117,18 @@
 
   /* phones / narrow windows */
   #menuBtn { display: none; }
+
+  /* password lock screen */
+  #lock { position: fixed; inset: 0; z-index: 50; background: var(--gap); display: flex; align-items: center; justify-content: center; padding: 20px; }
+  #lock .card { background: var(--header); border: 1px solid rgba(255,255,255,.06); border-radius: 10px; padding: 24px; width: min(420px, 100%); }
+  #lock .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  #lock .brand img { width: 34px; height: 34px; }
+  #lock h1 { font-size: 18px; margin: 0; }
+  #lock p { color: var(--dim); margin: 6px 0 12px; }
+  #lock label.f { display: block; color: var(--dim); margin: 10px 0 4px; }
+  #lock .msg { min-height: 1.3em; margin-top: 10px; }
+  #lock .btn-wide { width: 100%; justify-content: center; margin-top: 14px; padding: 8px; }
+  #lock .link { background: none; border: none; color: #8fb4ff; padding: 0; margin-top: 12px; text-decoration: underline; }
   @media (max-width: 900px) {
     #menuBtn { display: inline-flex; }
     #top .title, #keys, .lbl-wide { display: none; }
@@ -139,6 +151,37 @@
 <script src="../imagetarget.js"></script>
 </head>
 <body>
+<div id="lock">
+  <div class="card">
+    <div class="brand"><img src="../logo.png" alt="" /><h1>QR 3D Uploader</h1></div>
+    <form id="unlockForm" hidden>
+      <p>This page is locked. Enter the password to manage the AR website's content.</p>
+      <label class="f" for="pwIn">Password</label>
+      <input type="password" id="pwIn" autocomplete="current-password" />
+      <label style="display:block;margin-top:10px"><input type="checkbox" id="rememberChk" /> Remember on this device</label>
+      <button type="submit" class="primary btn-wide">Unlock</button>
+      <div class="msg" id="unlockMsg"></div>
+      <button type="button" class="link" id="toSetup">Forgot the password? Set up again with your GitHub token</button>
+    </form>
+    <form id="setupForm" hidden>
+      <p id="setupIntro">First-time setup: paste your GitHub token once and choose a password. Afterwards only the password is needed, on any device.</p>
+      <label class="f" for="suToken">GitHub access token</label>
+      <input type="password" id="suToken" placeholder="github_pat_…" autocomplete="off" />
+      <p style="margin:4px 0 0;font-size:12px">Fine-grained token, only this repository, <b>Contents: Read and write</b>.
+        <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create one</a></p>
+      <label class="f" for="suPw">New password (at least 12 characters)</label>
+      <input type="password" id="suPw" autocomplete="new-password" />
+      <label class="f" for="suPw2">Repeat password</label>
+      <input type="password" id="suPw2" autocomplete="new-password" />
+      <label style="display:block;margin-top:10px"><input type="checkbox" id="suRemember" /> Remember on this device</label>
+      <button type="submit" class="primary btn-wide">Save password &amp; unlock</button>
+      <div class="msg" id="setupMsg"></div>
+      <button type="button" class="link" id="toUnlock" hidden>Back to password</button>
+    </form>
+    <p id="lockLoading">Loading…</p>
+  </div>
+</div>
+
 <div id="app">
   <header id="top">
     <button id="menuBtn" class="flat icon" title="Content list"><svg class="i"><use href="#i-list"/></svg></button>
@@ -146,6 +189,7 @@
     <span class="title">QR 3D Uploader</span>
     <button class="flat" id="newBtn"><svg class="i"><use href="#i-plus"/></svg><span class="lbl-wide">New</span></button>
     <button class="flat" id="settingsBtn"><svg class="i"><use href="#i-gear"/></svg><span class="lbl-wide">Settings</span></button>
+    <button class="flat" id="lockBtn" title="Lock this page"><svg class="i"><use href="#i-lock"/></svg><span class="lbl-wide">Lock</span></button>
     <span class="sp"></span>
     <button id="qrBtn" disabled><svg class="i"><use href="#i-qr"/></svg><span class="lbl-wide">Show QR</span></button>
     <button id="deleteBtn" disabled><svg class="i"><use href="#i-trash"/></svg><span class="lbl-wide">Delete</span></button>
@@ -295,8 +339,8 @@
   <div class="row"><label>Website URL</label><input type="text" id="sSite" /></div>
   <p>Create a fine-grained token at <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub → Fine-grained tokens</a>:
     repository access <b>only this repository</b>, permission <b>Contents: Read and write</b>.</p>
-  <p>The token is saved only in this browser on this device. Use “Forget token” on shared computers.</p>
-  <div class="btns"><button id="sForget">Forget token</button><span style="flex:1"></span><button id="sCancel">Cancel</button><button id="sSave" class="primary">Save</button></div>
+  <p>The token is stored in the repository only encrypted with your password (upload/vault.json). Use <b>Lock</b> on shared computers.</p>
+  <div class="btns"><button id="sPassword">Change password…</button><span style="flex:1"></span><button id="sCancel">Cancel</button><button id="sSave" class="primary">Save</button></div>
 </dialog>
 
 <dialog id="askDlg">
@@ -328,6 +372,7 @@
   <symbol id="i-film" viewBox="0 0 16 16"><rect x="1.5" y="3" width="13" height="10" rx="1.5"/><path d="M4.5 3v10M11.5 3v10M1.5 6.3h3M1.5 9.7h3M11.5 6.3h3M11.5 9.7h3"/></symbol>
   <symbol id="i-cube" viewBox="0 0 16 16"><path d="M8 1.5 14 4.8v6.4L8 14.5 2 11.2V4.8zM2 4.8 8 8l6-3.2M8 8v6.5"/></symbol>
   <symbol id="i-edit" viewBox="0 0 16 16"><path d="M11 2.5l2.5 2.5L6 12.5H3.5V10z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7.5" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></symbol>
 </svg>
 
 <script type="module" src="app.js"></script>

@@ -27,7 +27,25 @@ const guessOwner = location.hostname.endsWith('.github.io') ? location.hostname.
 const guessRepo = location.hostname.endsWith('.github.io') ? (location.pathname.split('/')[1] || 'Danangtui_QR_3D_scanner') : 'Danangtui_QR_3D_scanner';
 const settings = { owner: guessOwner, repo: guessRepo, branch: 'main', token: '', site: new URL('../', location.href).href, snap: 1 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(STORE) || '{}')); } catch { /* private mode */ }
-const saveSettings = () => { try { localStorage.setItem(STORE, JSON.stringify(settings)); } catch { /* ignore */ } };
+// the token is never kept with the other settings: it lives in memory, or in token storage when "remembered"
+const TOKEN_KEY = 'qr3d-token';
+const oldToken = settings.token;      // earlier versions saved it with the settings
+settings.token = '';
+const saveSettings = () => { try { localStorage.setItem(STORE, JSON.stringify({ ...settings, token: undefined })); } catch { /* ignore */ } };
+function storedToken() {
+  try { return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
+}
+function keepToken(token, remember) {
+  try {
+    localStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(TOKEN_KEY);
+    (remember ? localStorage : sessionStorage).setItem(TOKEN_KEY, token);
+  } catch { /* private mode: memory only */ }
+}
+function dropToken() {
+  try { localStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
+  settings.token = '';
+}
+if (oldToken) { keepToken(oldToken, true); saveSettings(); }
 const withSlash = (u) => (u.endsWith('/') ? u : u + '/');
 
 // =====================================================================================
@@ -141,6 +159,130 @@ async function updateModelsJson(message, mutate) {
 }
 
 // =====================================================================================
+// Password lock: the GitHub token is stored in the repo only encrypted with the password
+// (upload/vault.json: PBKDF2-SHA256 600k iterations → AES-256-GCM). The page itself is public,
+// but nothing can be changed on the website without the token.
+// =====================================================================================
+const VAULT_FILE = 'upload/vault.json';
+const KDF_ITER = 600000;
+const enc = new TextEncoder();
+const toB64 = (u8) => btoa(String.fromCharCode(...u8));
+const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function deriveKey(password, salt, iterations) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, base,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function sealVault(secret, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(password, salt, KDF_ITER);
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(secret))));
+  return { v: 1, kdf: 'PBKDF2-SHA256', iterations: KDF_ITER, cipher: 'AES-256-GCM', salt: toB64(salt), iv: toB64(iv), data: toB64(data) };
+}
+async function openVault(vault, password) {
+  const key = await deriveKey(password, fromB64(vault.salt), vault.iterations || KDF_ITER);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(vault.iv) }, key, fromB64(vault.data));
+  return JSON.parse(new TextDecoder().decode(plain));     // throws on a wrong password
+}
+async function fetchVault() {
+  try {
+    const r = await fetch(new URL('vault.json', location.href).href + '?t=' + Date.now(), { cache: 'no-store' });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+async function saveVault(password) {
+  const vault = await sealVault({ token: settings.token, owner: settings.owner, repo: settings.repo, branch: settings.branch }, password);
+  const r = await uploadFile(VAULT_FILE, textToB64(JSON.stringify(vault, null, 2) + '\n'), 'Update upload password');
+  if (!r.ok) throw new Error('Could not save the password: ' + r.error);
+  return vault;
+}
+const pwProblem = (pw, pw2) => (pw.length < 12 ? 'Use at least 12 characters.' : pw !== pw2 ? 'The two passwords are different.' : '');
+
+let vaultCache = null;
+function showLock(mode, note = '') {
+  $('lock').hidden = false;
+  $('lockLoading').hidden = mode !== 'loading';
+  $('unlockForm').hidden = mode !== 'unlock';
+  $('setupForm').hidden = mode !== 'setup';
+  $('toUnlock').hidden = !vaultCache;
+  $('setupIntro').textContent = vaultCache
+    ? 'Set a new password with your GitHub token. The old password stops working.'
+    : 'First-time setup: paste your GitHub token once and choose a password. Afterwards only the password is needed, on any device.';
+  $('unlockMsg').textContent = mode === 'unlock' ? note : '';
+  $('unlockMsg').className = 'msg bad';
+  $('setupMsg').textContent = mode === 'setup' ? note : '';
+  $('setupMsg').className = 'msg bad';
+  if (mode === 'unlock') setTimeout(() => $('pwIn').focus(), 50);
+  if (mode === 'setup') setTimeout(() => $('suToken').focus(), 50);
+}
+function unlocked(token) {
+  settings.token = token;
+  $('lock').hidden = true;
+  $('pwIn').value = $('suPw').value = $('suPw2').value = $('suToken').value = '';
+  refreshList(S.key || undefined);
+}
+function lockNow() {
+  dropToken();
+  S.models = {};
+  loadEntry('');
+  showLock(vaultCache ? 'unlock' : 'setup');
+}
+$('unlockForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pw = $('pwIn').value;
+  if (!pw) return;
+  $('unlockMsg').className = 'msg';
+  $('unlockMsg').textContent = 'Unlocking…';
+  try {
+    const secret = await openVault(vaultCache, pw);
+    Object.assign(settings, { owner: secret.owner || settings.owner, repo: secret.repo || settings.repo, branch: secret.branch || settings.branch });
+    saveSettings();
+    keepToken(secret.token, $('rememberChk').checked);
+    unlocked(secret.token);
+    const r = await gh.checkAccess();
+    if (!r.ok) status('The saved GitHub token no longer works (' + r.error + '). Set up again with a new token.', 'bad');
+  } catch {
+    await sleep(800);                    // small delay against rapid guessing
+    $('unlockMsg').className = 'msg bad';
+    $('unlockMsg').textContent = 'Wrong password.';
+    $('pwIn').select();
+  }
+});
+$('setupForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const token = $('suToken').value.trim(), pw = $('suPw').value, pw2 = $('suPw2').value;
+  const msg = $('setupMsg');
+  msg.className = 'msg bad';
+  if (!token) { msg.textContent = 'Paste your GitHub token.'; return; }
+  const problem = pwProblem(pw, pw2);
+  if (problem) { msg.textContent = problem; return; }
+  msg.className = 'msg';
+  msg.textContent = 'Checking the token…';
+  settings.token = token;
+  const r = await gh.checkAccess();
+  if (!r.ok) { settings.token = ''; msg.className = 'msg bad'; msg.textContent = r.error; return; }
+  msg.textContent = 'Encrypting and saving…';
+  try {
+    vaultCache = await saveVault(pw);
+  } catch (err) { settings.token = ''; msg.className = 'msg bad'; msg.textContent = err.message; return; }
+  saveSettings();
+  keepToken(token, $('suRemember').checked);
+  unlocked(token);
+  status('Password saved. From now on, only the password is needed on any device (the website needs about a minute to pick it up).', 'good');
+});
+$('toSetup').onclick = () => showLock('setup');
+$('toUnlock').onclick = () => showLock('unlock');
+$('lockBtn').onclick = lockNow;
+async function startLock() {
+  showLock('loading');
+  vaultCache = await fetchVault();
+  const token = storedToken();
+  if (token) { unlocked(token); return; }
+  showLock(vaultCache ? 'unlock' : 'setup');
+}
+
+// =====================================================================================
 // Status bar, toast, progress, dialogs
 // =====================================================================================
 let toastTimer = 0;
@@ -168,6 +310,7 @@ function ask(title, text, opts = {}) {
   $('askText').textContent = text;
   const inp = $('askInput');
   inp.hidden = opts.input === undefined;
+  inp.type = opts.password ? 'password' : 'text';
   inp.value = opts.input ?? '';
   $('askOk').textContent = opts.okText || 'OK';
   $('askCancel').textContent = opts.cancelText || 'Cancel';
@@ -1095,7 +1238,7 @@ async function deleteEntry(key) {
 // =====================================================================================
 async function upload() {
   if (S.busy) return;
-  if (!settings.token) { openSettings(); return; }
+  if (!settings.token) { showLock(vaultCache ? 'unlock' : 'setup'); return; }
   const key = cleanKey($('keyIn').value.trim());
   $('keyIn').value = key;
   const name = $('nameIn').value.trim() || key;
@@ -1200,12 +1343,25 @@ function openSettings() {
   $('settingsDlg').showModal();
 }
 $('sCancel').onclick = () => $('settingsDlg').close();
-$('sForget').onclick = () => { settings.token = ''; $('sToken').value = ''; saveSettings(); S.models = {}; renderList(); status('Token removed from this browser.'); };
+$('sPassword').onclick = async () => {
+  $('settingsDlg').close();
+  if (!settings.token) return showLock('setup');
+  const pw = await ask('Change password', 'New password (at least 12 characters). The old password stops working.', { input: '', password: true, okText: 'Next' });
+  if (pw === null) return;
+  const pw2 = await ask('Change password', 'Repeat the new password.', { input: '', password: true, okText: 'Save password' });
+  if (pw2 === null) return;
+  const problem = pwProblem(pw, pw2);
+  if (problem) return status(problem, 'bad');
+  status('Saving the new password…');
+  try { vaultCache = await saveVault(pw); status('Password changed.', 'good'); }
+  catch (e) { status(e.message, 'bad'); }
+};
 $('sSave').onclick = async () => {
   settings.owner = $('sOwner').value.trim();
   settings.repo = $('sRepo').value.trim();
   settings.branch = $('sBranch').value.trim() || 'main';
-  settings.token = $('sToken').value.trim();
+  const newToken = $('sToken').value.trim();
+  if (newToken !== settings.token) { settings.token = newToken; keepToken(newToken, !!(() => { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } })()); }
   settings.site = withSlash($('sSite').value.trim() || new URL('../', location.href).href);
   saveSettings();
   $('settingsDlg').close();
@@ -1335,9 +1491,4 @@ addEventListener('drop', (e) => {
 
 // start
 loadEntry('');
-if (!settings.token) {
-  status('Welcome! Open Settings and add your GitHub token to start.');
-  openSettings();
-} else {
-  refreshList();
-}
+startLock();
