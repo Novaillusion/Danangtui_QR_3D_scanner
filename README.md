@@ -54,6 +54,12 @@ An entry can show a **video** instead of a 3D model, and can also be triggered b
 Each QR code contains `https://novaillusion.github.io/Danangtui_QR_3D_scanner/?m=<key>`.
 To remove a model, delete its entry; its old printed codes then show nothing.
 
+## Upload website
+**https://novaillusion.github.io/Danangtui_QR_3D_scanner/upload/** – add, edit, rename and delete content
+from any browser (PC, Android, iPhone). Same features as the PC uploader app: 3D models and videos, trigger
+pictures, transform gizmo (Shift precise, Ctrl snap), lighting, materials, green screen with live preview,
+undo/redo. Needs your GitHub token once per browser (Settings); it is stored only in that browser.
+
 ## How it works
 1. **Find** – [jsQR](https://github.com/cozmo/jsQR) decodes the QR code in a Web Worker and returns its four corners.
 2. **Track** – `tracker.js` follows ~80 feature points inside the code from frame to frame with pyramidal
