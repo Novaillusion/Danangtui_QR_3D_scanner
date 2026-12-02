@@ -34,7 +34,7 @@
       }
     },
     "bien-f-1": {
-      "name": "Bien F 1",
+      "name": "ĐNT2_ Vịnh Đà Nẵng",
       "video": "models/bien-f-1.mp4",
       "target": "models/bien-f-1-target.jpg",
       "scale": 1.0,
