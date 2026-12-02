@@ -70,7 +70,7 @@ func _fmt(v: float) -> String:
 
 
 func _gui_input(ev: InputEvent) -> void:
-	if _edit != null or not editable:
+	if _edit != null:
 		return
 	if ev is InputEventMouseButton:
 		var mb := ev as InputEventMouseButton
