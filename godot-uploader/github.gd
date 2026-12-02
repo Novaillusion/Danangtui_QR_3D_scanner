@@ -43,11 +43,15 @@ func request(method: int, url: String, body: String = "", hdrs: PackedStringArra
 		out["error"] = "Network error (%d). Check your internet connection." % result
 		return out
 	out["ok"] = code >= 200 and code < 300
+	# Only decode GitHub's JSON replies as text. Downloads (pictures, models, videos) are binary;
+	# decoding them as UTF-8 makes Godot print "Unicode parsing error" warnings.
 	var text := ""
-	if raw.size() > 0 and raw.size() < 5_000_000:
+	var looks_json := raw.size() > 0 and (raw[0] == 0x7B or raw[0] == 0x5B)   # "{" or "["
+	if looks_json and raw.size() < 5_000_000:
 		text = raw.get_string_from_utf8()
-	if text.begins_with("{") or text.begins_with("["):
 		out["data"] = JSON.parse_string(text)
+	elif not out["ok"] and raw.size() < 4000:
+		text = raw.get_string_from_ascii()   # short error page; ASCII never warns
 	if not out["ok"]:
 		var msg := text.left(200)
 		if out["data"] is Dictionary:
