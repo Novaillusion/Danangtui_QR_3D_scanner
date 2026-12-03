@@ -283,7 +283,11 @@ function keyFromText(text) {
     const u = new URL(t);
     const k = u.searchParams.get('m');
     if (!k || !config.models[k]) return null;
-    if (config.baseUrl && new URL(config.baseUrl).host !== u.host) return null;  // only our own codes
+    // only our own codes: the current address, the one in models.json, and earlier addresses
+    // ("aliases"), so QR codes printed before a domain change keep working
+    const hosts = new Set([location.host, ...(config.aliases || [])]);
+    if (config.baseUrl) hosts.add(new URL(config.baseUrl).host);
+    if (!hosts.has(u.host)) return null;
     return k;
   } catch { return null; }
 }

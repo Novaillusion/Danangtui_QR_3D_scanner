@@ -1,5 +1,9 @@
 {
   "baseUrl": "https://novaillusion.github.io/Danangtui_QR_3D_scanner/",
+  "aliases": [
+    "novaillusion.github.io",
+    "ar.danangtui.vn"
+  ],
   "models": {
     "taratest": {
       "name": "Tara",
