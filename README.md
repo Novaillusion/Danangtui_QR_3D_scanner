@@ -2,7 +2,7 @@
 
 Browser-based AR: point your phone at any QR code and a 3D model appears standing on top of it.
 
-**Live:** https://novaillusion.github.io/Danangtui_QR_3D_scanner/
+**Live:** https://ar.danangtui.vn/
 
 ## Features
 - Works in the browser – no app install (Chrome, Safari, Firefox on phone or desktop)
@@ -26,7 +26,7 @@ Browser-based AR: point your phone at any QR code and a 3D model appears standin
    | `animation` | animation name or number to play | first one |
    | `lighting` | `ambient`, `ambientColor`, `sun`, `sunColor`, `sunAzimuth`, `sunElevation`, `exposure`, `shadow` | see `index.html` |
    | `materials` | `{ "*": {...}, "<material name>": {...} }` with `color`, `metalness`, `roughness`, `emissive`, `emissiveIntensity`, `opacity`, `map` (texture path, `""` removes it) | model's own |
-3. Commit and push. Then open **[qr.html](https://novaillusion.github.io/Danangtui_QR_3D_scanner/qr.html)**
+3. Commit and push. Then open **[qr.html](https://ar.danangtui.vn/qr.html)**
    to print or download the QR code for each model.
 
 ### Videos and trigger pictures
@@ -51,11 +51,11 @@ An entry can show a **video** instead of a 3D model, and can also be triggered b
   fill at least about a quarter of the screen width.
 - The PC uploader sets all of this up (Content tab → Type: Video, Trigger picture; Video tab → green screen).
 
-Each QR code contains `https://novaillusion.github.io/Danangtui_QR_3D_scanner/?m=<key>`.
+Each QR code contains `https://ar.danangtui.vn/?m=<key>` (older codes with the github.io address keep working).
 To remove a model, delete its entry; its old printed codes then show nothing.
 
 ## Upload website
-**https://novaillusion.github.io/Danangtui_QR_3D_scanner/upload/** – add, edit, rename and delete content
+**https://ar.danangtui.vn/upload/** – add, edit, rename and delete content
 from any browser (PC, Android, iPhone). Same features as the PC uploader app: 3D models and videos, trigger
 pictures, transform gizmo (Shift precise, Ctrl snap), lighting, materials, green screen with live preview,
 undo/redo. **Password-protected**: on first use you paste your GitHub token once and choose a password;
