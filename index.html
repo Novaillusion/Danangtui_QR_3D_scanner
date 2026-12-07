@@ -109,12 +109,16 @@ const statusText = $('statusText'), dot = $('dot');
 
 // ---------- Settings ----------
 const ASSUMED_FOV_DEG = 65;   // field of view along the longer image side (typical phone/webcam)
-const TRACK_MAX_SIDE = 640;   // frames are downscaled to this for tracking and QR decoding
+const params = new URLSearchParams(location.search);
+const DEBUG = params.has('debug');   // ?debug shows a performance readout
+// frames are downscaled to this for tracking and QR decoding (?track=480 to test a smaller size)
+const TRACK_MAX_SIDE = Math.max(320, Math.min(960, parseInt(params.get('track')) || 640));
+// Cap on 3D drawing-buffer pixels: high-DPI Android screens otherwise render 5-6 million pixels a frame.
+const MAX_RENDER_PIXELS = 2.0e6;
 const LOST_AFTER_MS = 400;    // keep the model briefly when tracking drops for a few frames
 
 // ---------- three.js ----------
 const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, alpha: true, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.AgXToneMapping;   // same tone mapping as the Godot uploader preview
 
@@ -560,7 +564,7 @@ async function startCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }
+    video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }
   });
   video.srcObject = stream;
   await video.play();
@@ -580,6 +584,8 @@ function layout() {
   const s = Math.max(W / vw, H / vh);
   const w = vw * s, h = vh * s;
   Object.assign(stage.style, { width: w + 'px', height: h + 'px', left: (W - w) / 2 + 'px', top: (H - h) / 2 + 'px' });
+  // The stage covers the screen (parts may be off-screen); cap the pixels drawn per frame.
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, Math.sqrt(MAX_RENDER_PIXELS / (w * h))));
   renderer.setSize(w, h, false);
   const bgc = $('bg'); if (bgc.width !== vw || bgc.height !== vh) { bgc.width = vw; bgc.height = vh; }
   ts = Math.min(1, TRACK_MAX_SIDE / Math.max(vw, vh));
@@ -784,8 +790,10 @@ function startDecode(img, pyr, seq, now) {
   const buf = img.data.slice().buffer;
   decodeBusy = true;
   lastDecodeAt = now;
+  const td = performance.now();
   detect(buf, tw, th, qrRect, image).then((res) => {
     decodeBusy = false;
+    if (DEBUG) perf.detect(performance.now() - td);
     if (!res.found) return;
     const t = performance.now();
     const corners = res.pts;
@@ -811,15 +819,27 @@ function startDecode(img, pyr, seq, now) {
   });
 }
 
+// New-camera-frame detection. requestVideoFrameCallback fires exactly once per camera frame;
+// without it, fall back to watching currentTime (on some Android phones that changes every
+// screen refresh, which made each camera frame get processed twice).
+const hasRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+let newFrame = false;
+function watchFrames() { if (hasRVFC) video.requestVideoFrameCallback(() => { newFrame = true; watchFrames(); }); }
+
 function processFrame(now) {
-  if (!vw || !tw || video.readyState < 2 || video.currentTime === lastVideoTime) return;
-  lastVideoTime = video.currentTime;
+  if (!vw || !tw || video.readyState < 2) return;
+  if (hasRVFC) { if (!newFrame) return; newFrame = false; }
+  else { if (video.currentTime === lastVideoTime) return; lastVideoTime = video.currentTime; }
   const seq = ++frameSeq;
 
+  let t0 = performance.now();
   bgCtx.drawImage(video, 0, 0, bg.width, bg.height);
+  let t1 = performance.now();
   trackCtx.drawImage(video, 0, 0, tw, th);
   const img = trackCtx.getImageData(0, 0, tw, th);
+  let t2 = performance.now();
   const pyr = buildPyramid(toGray(img.data, tw, th), tw, th, 5);
+  let t3 = performance.now();
   latest = { seq, pyr };
   recent.set(seq, pyr); recent.delete(seq - 15);
 
@@ -828,6 +848,7 @@ function processFrame(now) {
     if (c) { history.set(seq, c); applyPose(c, now); }
   }
   history.delete(seq - 90);
+  if (DEBUG) perf.frame(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3);
 
   if (!decodeBusy && (!tracker.active || now - lastDecodeAt > 400)) startDecode(img, pyr, seq, now);
 }
@@ -886,8 +907,49 @@ function frame() {
   }
   if (spinTarget) { spinTarget.rotation.y += dt * 1.2; spinTarget.position.y = 0.6 + Math.sin(now / 600) * 0.04; }
   if (mixer) mixer.update(dt);
+  const tr = performance.now();
   renderer.render(scene, camera);
+  if (DEBUG) perf.render(performance.now() - tr, now);
 }
+
+// ---------- ?debug performance readout ----------
+const perf = (() => {
+  if (!DEBUG) return null;
+  const el = document.createElement('pre');
+  el.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:50;margin:0;padding:8px 10px;max-width:calc(100vw - 16px);' +
+    'background:rgba(0,0,0,.72);color:#9f9;font:11px/1.35 ui-monospace,Menlo,monospace;border-radius:8px;pointer-events:none;white-space:pre-wrap';
+  document.body.appendChild(el);
+  const acc = { bg: 0, cap: 0, pyr: 0, trk: 0, ren: 0, det: 0, nf: 0, nr: 0, nd: 0 };
+  let since = performance.now(), gpu = '';
+  try {
+    const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+    gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  } catch (e) {}
+  const f = (v, n) => (n ? v / n : 0).toFixed(1).padStart(5);
+  function show(now) {
+    const sec = (now - since) / 1000;
+    if (sec < 1) return;
+    const a = acc, db = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const frameMs = (a.bg + a.cap + a.pyr + a.trk) / (a.nf || 1);
+    el.textContent =
+      `screen ${f(a.nr, sec)} fps   camera ${f(a.nf, sec)} fps\n` +
+      `per camera frame (ms):\n` +
+      `  draw bg   ${f(a.bg, a.nf)}\n  capture   ${f(a.cap, a.nf)}\n  pyramid   ${f(a.pyr, a.nf)}\n  track     ${f(a.trk, a.nf)}\n` +
+      `  = total   ${frameMs.toFixed(1).padStart(5)}\n` +
+      `render 3D   ${f(a.ren, a.nr)} ms\n` +
+      `detect      ${f(a.det, a.nd)} ms (${a.nd} in ${sec.toFixed(1)}s, worker)\n` +
+      `video ${vw}x${vh}  track ${tw}x${th}\n` +
+      `3D buffer ${db.x}x${db.y}  dpr ${devicePixelRatio.toFixed(2)}  rvfc ${hasRVFC ? 'yes' : 'no'}\n` +
+      `gpu ${gpu}\n${navigator.userAgent.replace(/^Mozilla\/5\.0 /, '')}`;
+    for (const k in acc) acc[k] = 0;
+    since = now;
+  }
+  return {
+    frame(bg, cap, pyr, trk) { acc.bg += bg; acc.cap += cap; acc.pyr += pyr; acc.trk += trk; acc.nf++; },
+    detect(ms) { acc.det += ms; acc.nd++; },
+    render(ms, now) { acc.ren += ms; acc.nr++; show(now); },
+  };
+})();
 
 // ---------- UI ----------
 $('start').addEventListener('click', async () => {
@@ -903,6 +965,7 @@ $('start').addEventListener('click', async () => {
     $('hud').classList.remove('hidden');
     $('logo').classList.remove('hidden');
     $('controls').classList.remove('hidden');
+    watchFrames();
     requestAnimationFrame(frame);
     loadTargets();
     preloadAll();
