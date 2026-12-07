@@ -258,6 +258,7 @@ function fitModel(obj) {
 }
 
 function setModel(obj, animations = []) {
+  disposeVideoMeshes(modelHolder);
   modelHolder.clear();
   mixer = null; spinTarget = null;
   modelHolder.add(obj);
@@ -325,6 +326,40 @@ let currentVideo = null, currentVideoEntry = null;
 const videoEls = new Map();            // file -> <video>
 const videoBlobs = new Map();          // file -> Promise<object URL of the fully downloaded video>
 const VIDEO_PAUSE_AFTER_MS = 1500;     // keep playing through short tracking drop-outs
+const VIDEO_KEEP = 3;                  // downloaded videos kept in memory (most recently used)
+const videoUsed = [];                  // files, least recently used first
+
+// Phones have limited memory: keep only the last few videos, free the older ones.
+// A freed video simply downloads again if its picture is scanned later.
+function touchVideo(file) {
+  const i = videoUsed.indexOf(file);
+  if (i >= 0) videoUsed.splice(i, 1);
+  videoUsed.push(file);
+  while (videoUsed.length > VIDEO_KEEP) {
+    const old = videoUsed.find((f) => f !== file && f !== currentVideoEntry?.video);
+    if (!old) break;
+    releaseVideo(old);
+  }
+}
+function releaseVideo(file) {
+  const i = videoUsed.indexOf(file);
+  if (i >= 0) videoUsed.splice(i, 1);
+  const v = videoEls.get(file);
+  if (v) { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); videoEls.delete(file); }
+  const p = videoBlobs.get(file);
+  videoBlobs.delete(file);
+  if (p) p.then((url) => URL.revokeObjectURL(url)).catch(() => {});
+  loadProgress.delete(file);
+}
+// Free the GPU memory of a video plane that is no longer shown.
+function disposeVideoMeshes(root) {
+  root.traverse((o) => {
+    if (!o.userData.isVideo) return;
+    o.geometry.dispose();
+    o.material.uniforms.map.value.dispose();
+    o.material.dispose();
+  });
+}
 
 // Download the whole video before playing it. Streaming from the website makes playback freeze
 // whenever the phone's connection is slower than the video (and again on every loop).
@@ -363,6 +398,7 @@ videoHolder.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;op
 document.body.appendChild(videoHolder);
 
 async function getVideoEl(file) {
+  touchVideo(file);
   if (!videoEls.has(file)) {
     const url = await fetchVideo(file);
     const v = document.createElement('video');
@@ -392,6 +428,7 @@ async function buildVideo(entry) {
   const aspect = (v.videoHeight || 9) / (v.videoWidth || 16);
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, aspect), createVideoMaterial(THREE, tex, entry.chromaKey));
   mesh.renderOrder = 2;
+  mesh.userData.isVideo = true;
   if (entry.videoPlacement === 'upright') mesh.position.y = aspect / 2;      // standing on the code/picture
   else { mesh.rotation.x = -Math.PI / 2; mesh.position.y = 0.002; }         // lying on it
   const g = new THREE.Group();
@@ -407,6 +444,7 @@ function stopVideo() {
 
 function clearModel() {
   stopVideo();
+  disposeVideoMeshes(modelHolder);
   modelHolder.clear(); mixer = null; spinTarget = null;
   applyLighting();
   modelReady = false; anchor.visible = false; currentKey = null;
@@ -473,13 +511,12 @@ async function showModelFor(key) {
   }
 }
 
-// Download every model in the background after the camera starts, so switching codes is instant.
+// Download every 3D model in the background after the camera starts, so switching codes is instant.
+// Videos are NOT preloaded (they're large): each downloads when its code/picture is scanned,
+// and only the last few stay in memory (VIDEO_KEEP).
 async function preloadAll() {
   for (const entry of Object.values(config.models)) {
     if (entry.type !== 'video' && entry.file && entry.file !== 'builtin') { try { await fetchModel(entry.file); } catch {} }
-  }
-  for (const entry of Object.values(config.models)) {
-    if (entry.type === 'video' && entry.video) { try { await fetchVideo(entry.video); } catch {} }
   }
 }
 
