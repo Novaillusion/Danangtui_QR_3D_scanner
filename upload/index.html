@@ -40,7 +40,13 @@
   #top .logo { width: 22px; height: 22px; }
   #top .title { color: var(--dim); margin: 0 8px; }
   #top .sp { flex: 1; }
-  #main { display: grid; grid-template-columns: 250px 1fr 390px; gap: 4px; padding: 4px; min-height: 0; }
+  #main { display: grid; grid-template-columns: var(--lw, 250px) 6px minmax(0, 1fr) 6px var(--rw, 390px); padding: 4px; min-height: 0; }
+  /* draggable borders between the panels (double-click = default size) */
+  .split { position: relative; cursor: col-resize; touch-action: none; }
+  .split::after { content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; border-radius: 1px; background: transparent; transition: background .15s; }
+  .split:hover::after, .split.drag::after { background: var(--accent); }
+  body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
+  body.resizing.rows, body.resizing.rows * { cursor: row-resize !important; }
   .area { background: var(--area); border-radius: var(--r); min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
   .head { background: var(--header); padding: 5px 8px; display: flex; align-items: center; gap: 6px; flex: none; }
   .head .t { flex: 1; color: var(--dim); }
@@ -63,6 +69,20 @@
   .item:hover .acts, .item.sel .acts { display: flex; }
   .item .acts button { padding: 2px 4px; }
   #listEmpty { color: var(--dim); padding: 14px; text-align: center; }
+  /* collections */
+  .coll { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 3px; cursor: pointer; margin-top: 2px; }
+  .coll:hover { background: rgba(255,255,255,.06); }
+  .coll .chev { transition: transform .15s; opacity: .8; }
+  .coll.closed .chev { transform: rotate(-90deg); }
+  .coll .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .coll .count { color: var(--dim); font-size: 12px; }
+  .coll .acts { display: none; gap: 2px; }
+  .coll:hover .acts { display: flex; }
+  .coll .acts button { padding: 2px 4px; }
+  .item.in { padding-left: 28px; }
+  .collEmpty { color: var(--dim); font-size: 12px; padding: 3px 6px 5px 30px; }
+  .item.dragging { opacity: .45; }
+  .coll.drop, #list.drop { background: rgba(71,114,179,.22); outline: 1px dashed var(--accent); outline-offset: -1px; }
 
   /* viewport */
   #vpArea { position: relative; }
@@ -132,7 +152,10 @@
   @media (max-width: 900px) {
     #menuBtn { display: inline-flex; }
     #top .title, #keys, .lbl-wide { display: none; }
-    #main { grid-template-columns: 1fr; grid-template-rows: 46vh 1fr; }
+    #main { grid-template-columns: 1fr; grid-template-rows: var(--vph, 46vh) 8px minmax(0, 1fr); }
+    #splitL { display: none; }
+    #splitR { cursor: row-resize; }
+    #splitR::after { top: 3px; bottom: auto; left: 0; right: 0; width: auto; height: 2px; }
     #outliner { position: fixed; z-index: 20; left: 0; top: 0; bottom: 0; width: min(320px, 85vw); border-radius: 0;
       transform: translateX(-105%); transition: transform .2s; padding-top: env(safe-area-inset-top); box-shadow: 4px 0 18px rgba(0,0,0,.5); }
     #outliner.open { transform: none; }
@@ -200,10 +223,13 @@
     <!-- outliner -->
     <section class="area" id="outliner">
       <div class="head"><span class="t">Outliner · on the website</span>
+        <button class="flat icon" id="newCollBtn" title="New collection"><svg class="i"><use href="#i-folder-plus"/></svg></button>
         <button class="flat icon" id="refreshBtn" title="Refresh"><svg class="i"><use href="#i-refresh"/></svg></button>
       </div>
       <div id="list"></div>
     </section>
+
+    <div class="split" id="splitL" title="Drag to resize · double-click to reset"></div>
 
     <!-- 3D viewport -->
     <section class="area" id="vpArea">
@@ -234,6 +260,8 @@
       </div>
     </section>
 
+    <div class="split" id="splitR" title="Drag to resize · double-click to reset"></div>
+
     <!-- properties -->
     <section class="area" id="props">
       <nav id="ptabs">
@@ -256,6 +284,7 @@
               <div class="inl"><span class="fname" id="videoName">No video chosen</span><button id="videoPick">Choose…</button></div></div>
             <div class="row"><label>Name</label><input type="text" id="nameIn" placeholder="e.g. Dragon" /></div>
             <div class="row"><label>QR key</label><input type="text" id="keyIn" placeholder="e.g. dragon" autocapitalize="off" autocorrect="off" spellcheck="false" /></div>
+            <div class="row"><label>Collection</label><select id="collSel"></select></div>
             <div class="row only-model"><label>Animation</label><input type="text" id="animIn" placeholder="empty = first, or a name/number" /></div>
             <p class="note only-model">.glb (best) or .fbx. For .fbx, embed textures when exporting.</p>
             <p class="note only-video">.mp4 (H.264), 720p, 2–4 Mbit/s and under ~30 MB plays smoothly on phones (max 50 MB).</p>
@@ -374,9 +403,12 @@
   <symbol id="i-film" viewBox="0 0 16 16"><rect x="1.5" y="3" width="13" height="10" rx="1.5"/><path d="M4.5 3v10M11.5 3v10M1.5 6.3h3M1.5 9.7h3M11.5 6.3h3M11.5 9.7h3"/></symbol>
   <symbol id="i-cube" viewBox="0 0 16 16"><path d="M8 1.5 14 4.8v6.4L8 14.5 2 11.2V4.8zM2 4.8 8 8l6-3.2M8 8v6.5"/></symbol>
   <symbol id="i-edit" viewBox="0 0 16 16"><path d="M11 2.5l2.5 2.5L6 12.5H3.5V10z"/></symbol>
+ <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.5 4.5v8a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H8L6.5 3h-4a1 1 0 0 0-1 1z"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 16 16"><path d="M1.5 4.5v8a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H8L6.5 3h-4a1 1 0 0 0-1 1zM8 7.5v4M6 9.5h4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M4.5 6l3.5 3.5L11.5 6"/></symbol>
   <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7.5" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></symbol>
 </svg>
 
-<script type="module" src="app.js?v=6"></script>
+<script type="module" src="app.js?v=7"></script>
 </body>
 </html>

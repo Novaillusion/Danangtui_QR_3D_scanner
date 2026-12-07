@@ -225,6 +225,7 @@ function unlocked(token) {
 function lockNow() {
   dropToken();
   S.models = {};
+  S.collections = [];
   loadEntry('');
   showLock(vaultCache ? 'unlock' : 'setup');
 }
@@ -547,6 +548,7 @@ const S = {
   overrides: {},       // material overrides: { '*': {...}, name: {...} }
   chroma: { ...DEFAULT_CHROMA },
   busy: false,
+  collections: [],     // collection names, in order (models.json → "collections"); entries have "collection"
 };
 let loadToken = 0;      // cancels stale async loads when the selection changes
 
@@ -1110,6 +1112,7 @@ function loadEntry(key) {
   $('nameIn').value = e.name || '';
   $('keyIn').value = key;
   $('animIn').value = e.animation !== undefined ? String(e.animation) : '';
+  fillCollSel(e.collection || '');
   $('modelName').textContent = e.file || 'No file chosen';
   $('videoName').textContent = e.video || 'No video chosen';
   $('targetName').textContent = e.target || 'None – shown by its QR code only';
@@ -1201,41 +1204,257 @@ function nameChanged() {
 // =====================================================================================
 // Outliner list
 // =====================================================================================
+// ---------- Outliner: projects grouped in collections ----------
+// Collection names in order: models.json "collections", plus any used by an entry but missing from it.
+function collectionsOf(cfg, prefer) {
+  const out = [];
+  const add = (n) => { if (typeof n === 'string' && n.trim() && !out.includes(n.trim())) out.push(n.trim()); };
+  (Array.isArray(cfg.collections) ? cfg.collections : []).forEach(add);
+  (prefer || []).forEach(add);
+  Object.values(cfg.models || {}).forEach((e) => add(e && e.collection));
+  return out;
+}
+const collapsed = new Set(Array.isArray(settings.collapsed) ? settings.collapsed : []);
+const saveCollapsed = () => { settings.collapsed = [...collapsed]; saveSettings(); };
+let dragKey = null;
+
+function fillCollSel(value) {
+  const sel = $('collSel');
+  sel.innerHTML = '';
+  sel.add(new Option('— None —', ''));
+  for (const c of S.collections) sel.add(new Option(c, c));
+  if (value && !S.collections.includes(value)) sel.add(new Option(value, value));
+  sel.add(new Option('New collection…', '__new'));
+  sel.value = value || '';
+  sel.dataset.prev = sel.value;
+}
+
+function makeItem(k, coll) {
+  const e = S.models[k];
+  const it = document.createElement('div');
+  it.className = 'item' + (k === S.key ? ' sel' : '') + (coll ? ' in' : '');
+  it.dataset.coll = coll;
+  it.draggable = true;
+  it.title = 'Drag onto a collection to move it';
+  it.innerHTML = `<svg class="i"><use href="#${e.type === 'video' ? 'i-film' : 'i-cube'}"/></svg>
+    <span class="name"></span><span class="key"></span>
+    <span class="acts"><button class="flat" data-a="rename" title="Rename"><svg class="i"><use href="#i-edit"/></svg></button>
+    <button class="flat" data-a="delete" title="Delete"><svg class="i"><use href="#i-trash"/></svg></button></span>`;
+  it.querySelector('.name').textContent = e.name || k;
+  it.querySelector('.key').textContent = k;
+  it.addEventListener('click', (ev) => {
+    const a = ev.target.closest('button')?.dataset.a;
+    if (k !== S.key) loadEntry(k);
+    if (a === 'rename') renameEntry(k);
+    else if (a === 'delete') deleteEntry(k);
+    else $('outliner').classList.remove('open');
+  });
+  it.addEventListener('dblclick', () => renameEntry(k));
+  it.addEventListener('dragstart', (ev) => {
+    dragKey = k;
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData('text/plain', k);
+    it.classList.add('dragging');
+  });
+  it.addEventListener('dragend', () => { dragKey = null; it.classList.remove('dragging'); clearDrop(); });
+  return it;
+}
+
+function makeColl(name, count) {
+  const el = document.createElement('div');
+  el.className = 'coll' + (collapsed.has(name) ? ' closed' : '');
+  el.dataset.coll = name;
+  el.innerHTML = `<svg class="i chev"><use href="#i-chev"/></svg><svg class="i"><use href="#i-folder"/></svg>
+    <span class="name"></span><span class="count"></span>
+    <span class="acts"><button class="flat" data-a="rename" title="Rename collection"><svg class="i"><use href="#i-edit"/></svg></button>
+    <button class="flat" data-a="delete" title="Delete collection (its projects are kept)"><svg class="i"><use href="#i-trash"/></svg></button></span>`;
+  el.querySelector('.name').textContent = name;
+  el.querySelector('.count').textContent = count;
+  el.addEventListener('click', (ev) => {
+    const a = ev.target.closest('button')?.dataset.a;
+    if (a === 'rename') return renameCollection(name);
+    if (a === 'delete') return deleteCollection(name);
+    if (collapsed.has(name)) collapsed.delete(name); else collapsed.add(name);
+    saveCollapsed();
+    renderList();
+  });
+  el.addEventListener('dblclick', (ev) => { if (!ev.target.closest('button')) renameCollection(name); });
+  return el;
+}
+
 function renderList() {
   const list = $('list');
   list.innerHTML = '';
-  const keysSorted = Object.keys(S.models).sort();
-  if (!keysSorted.length) {
+  const keys = Object.keys(S.models).sort((a, b) => (S.models[a].name || a).localeCompare(S.models[b].name || b));
+  if (!keys.length && !S.collections.length) {
     list.innerHTML = `<div id="listEmpty">${settings.token ? 'Nothing on the website yet.' : 'Open Settings and add your GitHub token.'}</div>`;
     return;
   }
-  for (const k of keysSorted) {
-    const e = S.models[k];
-    const it = document.createElement('div');
-    it.className = 'item' + (k === S.key ? ' sel' : '');
-    it.innerHTML = `<svg class="i"><use href="#${e.type === 'video' ? 'i-film' : 'i-cube'}"/></svg>
-      <span class="name"></span><span class="key"></span>
-      <span class="acts"><button class="flat" data-a="rename" title="Rename"><svg class="i"><use href="#i-edit"/></svg></button>
-      <button class="flat" data-a="delete" title="Delete"><svg class="i"><use href="#i-trash"/></svg></button></span>`;
-    it.querySelector('.name').textContent = e.name || k;
-    it.querySelector('.key').textContent = k;
-    it.addEventListener('click', (ev) => {
-      const a = ev.target.closest('button')?.dataset.a;
-      if (k !== S.key) loadEntry(k);
-      if (a === 'rename') renameEntry(k);
-      else if (a === 'delete') deleteEntry(k);
-      else $('outliner').classList.remove('open');
-    });
-    it.addEventListener('dblclick', () => renameEntry(k));
-    list.append(it);
+  const groups = new Map(S.collections.map((c) => [c, []]));
+  const loose = [];
+  for (const k of keys) {
+    const c = S.models[k].collection;
+    if (c && groups.has(c)) groups.get(c).push(k); else loose.push(k);
   }
+  for (const [name, ks] of groups) {
+    list.append(makeColl(name, ks.length));
+    if (collapsed.has(name)) continue;
+    for (const k of ks) list.append(makeItem(k, name));
+    if (!ks.length) {
+      const hint = document.createElement('div');
+      hint.className = 'collEmpty';
+      hint.dataset.coll = name;
+      hint.textContent = 'Empty – drag projects here';
+      list.append(hint);
+    }
+  }
+  for (const k of loose) list.append(makeItem(k, ''));
+  const sel = $('collSel');
+  if (sel) fillCollSel(sel.value === '__new' ? '' : sel.value);
 }
+
+// drag a project onto a collection (or onto empty space / a loose project = out of its collection)
+function dropTargetOf(el) { const t = el.closest('[data-coll]'); return t ? t.dataset.coll : ''; }
+function clearDrop() { document.querySelectorAll('#list .drop, #list.drop').forEach((x) => x.classList.remove('drop')); }
+{
+  const list = $('list');
+  list.addEventListener('dragover', (ev) => {
+    if (!dragKey) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'move';
+    const c = dropTargetOf(ev.target);
+    clearDrop();
+    if (c) list.querySelector(`.coll[data-coll="${CSS.escape(c)}"]`)?.classList.add('drop');
+    else list.classList.add('drop');
+  });
+  list.addEventListener('dragleave', (ev) => { if (!list.contains(ev.relatedTarget)) clearDrop(); });
+  list.addEventListener('drop', (ev) => {
+    if (!dragKey) return;
+    ev.preventDefault();
+    const k = dragKey, c = dropTargetOf(ev.target);
+    dragKey = null;
+    clearDrop();
+    if ((S.models[k]?.collection || '') !== c) moveToCollection(k, c);
+  });
+}
+
+async function moveToCollection(key, coll) {
+  if (S.busy || !S.models[key]) return;
+  setBusy(true);
+  const label = S.models[key].name || key;
+  status(coll ? `Moving '${label}' to '${coll}'…` : `Taking '${label}' out of its collection…`);
+  try {
+    const cfg = await updateModelsJson(coll ? `Move '${key}' to collection '${coll}'` : `Move '${key}' out of its collection`, (c) => {
+      if (!c.models[key]) throw new Error(`'${key}' is no longer on the website.`);
+      if (coll) c.models[key].collection = coll; else delete c.models[key].collection;
+      c.collections = collectionsOf(c, S.collections);
+    });
+    S.collections = cfg.collections;
+    if (coll) S.models[key].collection = coll; else delete S.models[key].collection;
+    if (coll) collapsed.delete(coll), saveCollapsed();
+    if (S.key === key) fillCollSel(coll);
+    renderList();
+    status(coll ? `'${label}' is now in '${coll}'.` : `'${label}' is no longer in a collection.`, 'good');
+  } catch (e) { status(e.message, 'bad'); if (S.key === key) fillCollSel(S.models[key]?.collection || ''); }
+  setBusy(false);
+}
+
+async function askCollectionName(title, current = '') {
+  const name = await ask(title, 'Collection name (only used in this uploader, to keep projects organised):', { input: current, okText: 'OK' });
+  if (name === null) return null;
+  const n = name.trim();
+  if (!n || n === current) return null;
+  if (n === '__new') { status('Choose another name.', 'bad'); return null; }
+  if (S.collections.includes(n)) { status(`There is already a collection called '${n}'.`, 'bad'); return null; }
+  return n;
+}
+
+async function newCollection() {
+  if (S.busy) return null;
+  const n = await askCollectionName('New collection');
+  if (!n) return null;
+  setBusy(true);
+  status(`Creating collection '${n}'…`);
+  try {
+    const cfg = await updateModelsJson(`Add collection '${n}'`, (c) => { c.collections = collectionsOf(c, [...S.collections, n]); });
+    S.collections = cfg.collections;
+    renderList();
+    status(`Collection '${n}' created. Drag projects onto it, or choose it under Content → Collection.`, 'good');
+    setBusy(false);
+    return n;
+  } catch (e) { status(e.message, 'bad'); setBusy(false); return null; }
+}
+
+async function renameCollection(old) {
+  if (S.busy) return;
+  const n = await askCollectionName('Rename collection', old);
+  if (!n) return;
+  setBusy(true);
+  status(`Renaming collection '${old}'…`);
+  try {
+    const cfg = await updateModelsJson(`Rename collection '${old}' to '${n}'`, (c) => {
+      for (const e of Object.values(c.models)) if (e && e.collection === old) e.collection = n;
+      c.collections = collectionsOf(c, S.collections.map((x) => (x === old ? n : x))).filter((x) => x !== old);
+    });
+    S.collections = cfg.collections;
+    for (const e of Object.values(S.models)) if (e.collection === old) e.collection = n;
+    if (collapsed.delete(old)) { collapsed.add(n); saveCollapsed(); }
+    const cur = $('collSel').value;
+    renderList();
+    fillCollSel(cur === old ? n : cur);
+    status(`Collection renamed to '${n}'.`, 'good');
+  } catch (e) { status(e.message, 'bad'); }
+  setBusy(false);
+}
+
+async function deleteCollection(name) {
+  if (S.busy) return;
+  const count = Object.values(S.models).filter((e) => e.collection === name).length;
+  const ok = await ask('Delete collection?', count
+    ? `Remove the collection “${name}”? Its ${count} project(s) are NOT deleted – they move out of the collection and keep working.`
+    : `Remove the empty collection “${name}”?`, { okText: 'Delete collection' });
+  if (!ok) return;
+  setBusy(true);
+  status(`Removing collection '${name}'…`);
+  try {
+    const cfg = await updateModelsJson(`Remove collection '${name}'`, (c) => {
+      for (const e of Object.values(c.models)) if (e && e.collection === name) delete e.collection;
+      c.collections = collectionsOf(c, S.collections).filter((x) => x !== name);
+    });
+    S.collections = cfg.collections;
+    for (const e of Object.values(S.models)) if (e.collection === name) delete e.collection;
+    collapsed.delete(name); saveCollapsed();
+    const cur = $('collSel').value;
+    renderList();
+    fillCollSel(cur === name ? '' : cur);
+    status(`Collection '${name}' removed. Its projects are kept.`, 'good');
+  } catch (e) { status(e.message, 'bad'); }
+  setBusy(false);
+}
+
+// Content → Collection: moves a saved project right away; for a new project it's used when uploading.
+$('collSel').addEventListener('change', async () => {
+  const sel = $('collSel');
+  let v = sel.value;
+  if (v === '__new') {
+    v = await newCollection();
+    if (!v) { fillCollSel(sel.dataset.prev || ''); return; }
+    fillCollSel(v);
+  }
+  sel.dataset.prev = v;
+  if (S.key && S.models[S.key] && (S.models[S.key].collection || '') !== v) moveToCollection(S.key, v);
+});
+
 async function refreshList(selectKey) {
   if (!settings.token) { renderList(); return; }
   status('Loading the list from the website…');
   const r = await gh.getFile('models.json');
   if (!r.ok) { status('Could not load models.json: ' + r.error, 'bad'); return; }
-  try { S.models = JSON.parse(b64ToText(r.data.content)).models || {}; } catch { status('models.json is not valid JSON.', 'bad'); return; }
+  try {
+    const cfg = JSON.parse(b64ToText(r.data.content));
+    S.models = cfg.models || {};
+    S.collections = collectionsOf(cfg);
+  } catch { status('models.json is not valid JSON.', 'bad'); return; }
   renderList();
   status(`${Object.keys(S.models).length} item(s) on the website.`);
   if (selectKey !== undefined && S.models[selectKey]) loadEntry(selectKey);
@@ -1362,13 +1581,18 @@ async function upload() {
       if (a === '') delete entry.animation; else entry.animation = /^\d+$/.test(a) ? +a : a;
     }
 
+    const coll = $('collSel').value;
+    if (coll) entry.collection = coll; else delete entry.collection;
+
     status(`Linking '${key}' to its QR code…`);
     const oldKey = S.key;
     const cfg = await updateModelsJson(`Add/update '${key}'`, (c) => {
       if (oldKey && oldKey !== key) delete c.models[oldKey];
       c.models[key] = entry;
+      c.collections = collectionsOf(c, S.collections);
     });
     S.models = cfg.models;
+    S.collections = cfg.collections;
     progress(1);
     const uploaded = jobs.length > 0;
     setBusy(false);
@@ -1437,6 +1661,66 @@ $('sSave').onclick = async () => {
 $('newBtn').onclick = () => { loadEntry(''); showPage('content'); };
 $('settingsBtn').onclick = openSettings;
 $('refreshBtn').onclick = () => refreshList(S.key || undefined);
+$('newCollBtn').onclick = () => newCollection();
+
+// ---------- Resizable panels (sizes remembered in this browser) ----------
+{
+  const DEF = { left: 250, right: 390, vp: 0 };   // vp = viewport height on narrow screens (0 = 46% of the screen)
+  const P = { ...DEF, ...(settings.panels || {}) };
+  const main = $('main'), narrow = matchMedia('(max-width: 900px)');
+  const MIN_L = 170, MIN_R = 300, MIN_VP = 260;
+  function apply() {
+    const W = main.clientWidth - 8 - 12;           // padding + the two borders
+    if (!narrow.matches && W > 0) {
+      // keep the viewport usable when the window gets smaller
+      P.left = Math.max(MIN_L, Math.min(P.left, W - MIN_R - MIN_VP));
+      P.right = Math.max(MIN_R, Math.min(P.right, W - P.left - MIN_VP));
+    }
+    main.style.setProperty('--lw', P.left + 'px');
+    main.style.setProperty('--rw', P.right + 'px');
+    if (P.vp) main.style.setProperty('--vph', P.vp + 'px'); else main.style.removeProperty('--vph');
+  }
+  const save = () => { settings.panels = { ...P }; saveSettings(); };
+  function drag(el, which) {
+    el.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      el.setPointerCapture(ev.pointerId);
+      const rows = which === 'right' && narrow.matches;
+      const sx = ev.clientX, sy = ev.clientY, start = { ...P };
+      const vpH = $('vpArea').getBoundingClientRect().height;
+      el.classList.add('drag');
+      document.body.classList.add('resizing');
+      document.body.classList.toggle('rows', rows);
+      const move = (e) => {
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        if (rows) P.vp = Math.round(Math.max(160, Math.min(main.clientHeight - 160, vpH + dy)));
+        else if (which === 'left') P.left = Math.round(start.left + dx);
+        else P.right = Math.round(start.right - dx);
+        apply();
+      };
+      const up = () => {
+        el.removeEventListener('pointermove', move);
+        el.removeEventListener('pointerup', up);
+        el.removeEventListener('pointercancel', up);
+        el.classList.remove('drag');
+        document.body.classList.remove('resizing', 'rows');
+        save();
+      };
+      el.addEventListener('pointermove', move);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+    });
+    el.addEventListener('dblclick', () => {
+      if (which === 'right' && narrow.matches) P.vp = 0; else P[which] = DEF[which];
+      apply(); save();
+    });
+  }
+  drag($('splitL'), 'left');
+  drag($('splitR'), 'right');
+  addEventListener('resize', apply);
+  apply();
+}
 $('uploadBtn').onclick = upload;
 $('qrBtn').onclick = showQR;
 $('deleteBtn').onclick = () => deleteEntry(S.key);
@@ -1531,8 +1815,9 @@ addEventListener('blur', () => { keys.ctrl = keys.shift = false; updateSnap(); }
 
 // drag & drop files from the computer
 let dragDepth = 0;
-addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; $('dropHint').style.display = 'flex'; });
-addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('dropHint').style.display = 'none'; } });
+const fileDrag = (e) => !dragKey && [...(e.dataTransfer?.types || [])].includes('Files');   // not an outliner drag
+addEventListener('dragenter', (e) => { if (!fileDrag(e)) return; e.preventDefault(); dragDepth++; $('dropHint').style.display = 'flex'; });
+addEventListener('dragleave', (e) => { if (!fileDrag(e)) return; if (--dragDepth <= 0) { dragDepth = 0; $('dropHint').style.display = 'none'; } });
 addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => {
   e.preventDefault();
