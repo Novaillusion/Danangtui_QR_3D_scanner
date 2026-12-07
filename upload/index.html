@@ -265,7 +265,9 @@
               <div class="inl"><span class="fname" id="targetName">None – shown by its QR code only</span>
                 <button id="targetPick">Choose…</button><button id="targetRemove">Remove</button></div></div>
             <div class="row"><label></label><div><img id="targetThumb" class="thumb" alt="" hidden /><div id="targetHint" class="note" style="margin:4px 0 0"></div></div></div>
-            <p class="note">The content also appears when the camera sees this picture (poster, painting, photo). Detailed, high-contrast pictures work best. Its QR code keeps working too.</p>
+            <div class="row"><label></label><label><input type="checkbox" id="qrChk" checked /> Also show it when its QR code is scanned</label></div>
+            <p class="note">The content also appears when the camera sees this picture (poster, painting, photo). Detailed, high-contrast pictures work best.
+              Untick the QR option for <b>picture only</b>: visitors open ar.danangtui.vn and point the camera at the picture.</p>
           </div>
         </div>
 
@@ -375,6 +377,6 @@
   <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7.5" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></symbol>
 </svg>
 
-<script type="module" src="app.js?v=4"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>

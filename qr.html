@@ -83,8 +83,23 @@ function drawQR(text, px = 1024) {
       if (!entries.length) document.getElementById('err').textContent =
         'If you just uploaded it, wait a minute for the website to update, then reload this page.';
     }
+    // picture-only content needs the viewer open first: one general code that just opens it
+    if (!only && entries.some(([, e]) => e.trigger === 'picture')) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const canvas = drawQR(base);
+      const h2 = document.createElement('h2'); h2.textContent = 'Open the AR viewer';
+      const note = document.createElement('p'); note.className = 'note';
+      note.textContent = 'For picture-only content: visitors scan this, tap Start, then point the camera at the pictures.';
+      const code = document.createElement('code'); code.textContent = base;
+      const dl = document.createElement('button'); dl.textContent = 'Download PNG';
+      dl.onclick = () => { const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = 'qr-ar-viewer.png'; a.click(); };
+      card.append(canvas, h2, note, code, dl);
+      grid.append(card);
+    }
     for (const [key, entry] of entries) {
       const text = base + '?m=' + encodeURIComponent(key);
+      const pictureOnly = entry.trigger === 'picture' && entry.target;
       const card = document.createElement('div');
       card.className = 'card';
       const canvas = drawQR(text);
@@ -100,11 +115,17 @@ function drawQR(text, px = 1024) {
         const pic = document.createElement('img');
         pic.src = entry.target; pic.alt = 'Trigger picture'; pic.className = 'target';
         const note = document.createElement('p');
-        note.className = 'note'; note.textContent = 'Scan this picture – or the QR code below.';
+        note.className = 'note';
+        note.textContent = pictureOnly ? 'Picture only: open ' + base.replace(/^https?:\/\//, '') + ' and point the camera at this picture.'
+                                       : 'Scan this picture – or the QR code below.';
         card.append(pic, note);
       }
       if (entry.type === 'video') h2.textContent += '  (video)';
-      card.append(canvas, h2, code, dl);
+      if (pictureOnly) {
+        const dlp = document.createElement('a');
+        dlp.textContent = 'Download picture'; dlp.href = entry.target; dlp.download = key + '-picture'; dlp.className = 'btn';
+        card.append(h2, dlp);
+      } else card.append(canvas, h2, code, dl);
       grid.append(card);
     }
   } catch (e) {

@@ -77,8 +77,8 @@
 <div id="intro">
   <div class="card">
     <h1>QR → 3D</h1>
-    <p id="introText">Point your camera at one of our QR codes and its 3D model will appear standing on top of it.
-       Works best with a printed code at least 5&nbsp;cm wide, in good light.</p>
+    <p id="introText">Point your camera at one of our pictures or QR codes and its 3D content will appear on top of it.
+       Works best in good light, with the picture or code filling a good part of the screen.</p>
     <button id="start" class="primary">Start camera</button>
     <div id="error"></div>
   </div>
@@ -799,7 +799,11 @@ function onCodeText(text) {
   if (text === lastText) return;
   lastText = text;
   const key = keyFromText(text);
-  if (key) showModelFor(key);
+  if (key && config.models[key].trigger === 'picture') {
+    // picture-only content: its QR code is ignored
+    clearModel();
+    setStatus('Point the camera at the picture to see this content', false);
+  } else if (key) showModelFor(key);
   else { clearModel(); setStatus('This QR code is not linked to anything', false); }
 }
 

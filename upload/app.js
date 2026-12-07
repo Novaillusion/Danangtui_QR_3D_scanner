@@ -1091,6 +1091,8 @@ function loadEntry(key) {
   $('loopChk').checked = e.loop !== false;
   $('soundChk').checked = !!e.sound;
   setType(e.type === 'video' ? 'video' : 'model');
+  $('qrChk').checked = e.trigger !== 'picture';
+  updateQrChk();
   $('vpTitle').textContent = key ? 'Edit: ' + (e.name || key) : 'New content';
   $('uploadLbl').textContent = key ? 'Save changes' : 'Upload';
   setBusy(S.busy);
@@ -1122,9 +1124,17 @@ function pickVideo(file) {
   if (mb > MAX_MB) status(`${file.name} is ${mb.toFixed(0)} MB – the limit is ${MAX_MB} MB. Export it at 720p first.`, 'bad');
   else if (mb > 30) status(`${file.name} is ${mb.toFixed(0)} MB – it will work, but under 30 MB loads faster on phones.`, 'warn');
 }
+// "picture only" needs a trigger picture
+const hasTarget = () => !!(S.files.target || (S.remote.target && !S.targetRemoved));
+function updateQrChk() {
+  const t = hasTarget();
+  $('qrChk').disabled = !t;
+  if (!t) $('qrChk').checked = true;
+}
 function pickTarget(file) {
   S.files.target = file;
   S.targetRemoved = false;
+  setTimeout(updateQrChk);
   $('targetName').textContent = file.name;
   showTarget(URL.createObjectURL(file));
 }
@@ -1279,6 +1289,8 @@ async function upload() {
       if (j.mat) { texCache[j.path] = texCache[S.overrides[j.mat].map]; S.overrides[j.mat].map = j.path; }
     }
     if (S.targetRemoved && !S.files.target) delete entry.target;
+    if ($('qrChk').checked || !entry.target) delete entry.trigger;
+    else entry.trigger = 'picture';            // picture only: its QR code is ignored
 
     // settings used by the AR viewer
     const r3 = (a, d) => a.map((v) => +(+v).toFixed(d));
@@ -1425,6 +1437,7 @@ $('targetRemove').onclick = () => {
   S.targetRemoved = !!S.remote.target;
   $('targetName').textContent = 'None – shown by its QR code only';
   showTarget('');
+  updateQrChk();
 };
 $('modelFile').onchange = (e) => { const f = e.target.files[0]; if (f) pickModel(f); e.target.value = ''; };
 $('videoFile').onchange = (e) => { const f = e.target.files[0]; if (f) pickVideo(f); e.target.value = ''; };

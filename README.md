@@ -46,6 +46,9 @@ An entry can show a **video** instead of a 3D model, and can also be triggered b
 ```
 - `videoPlacement`: `"flat"` (lying on the picture/code, 1 picture-width wide) or `"upright"` (standing on it).
 - `chromaKey` makes the green-screen colour transparent (see `chroma.js`).
+- `"trigger": "picture"` makes an entry **picture only**: its QR code is ignored and it appears only when its
+  `target` picture is recognised. Visitors open https://ar.danangtui.vn/ (qr.html offers a general QR code for
+  that), tap Start and point the camera at the picture. Both uploaders have a checkbox for this.
 - `target` works for 3D models too. The picture is recognised by `imagetarget.js` (in `worker.js`), then
   followed every frame by `tracker.js`. Detailed, high-contrast pictures work best; the picture should
   fill at least about a quarter of the screen width.

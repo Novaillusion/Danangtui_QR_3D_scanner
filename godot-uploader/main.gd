@@ -97,6 +97,7 @@ var video_rows: Array = []       # inspector rows only shown for videos
 var video_label: Label
 var target_label: Label
 var target_thumb: TextureRect
+var qr_check: CheckBox           # unticked = picture only (the QR code is ignored)
 var video_dialog: FileDialog
 var target_dialog: FileDialog
 var place_select: OptionButton
@@ -708,6 +709,11 @@ func _build_model_tab() -> void:
 	target_thumb.custom_minimum_size = Vector2(0, 110)
 	target_thumb.visible = false
 	target_box.add_child(target_thumb)
+	qr_check = CheckBox.new()
+	qr_check.text = "Also show it when its QR code is scanned"
+	qr_check.button_pressed = true
+	qr_check.tooltip_text = "Untick for picture only: visitors open the AR website and point the camera at the picture."
+	target_box.add_child(qr_check)
 	_row(grid, "Trigger picture", target_box)
 
 	name_edit = LineEdit.new()
@@ -1372,6 +1378,8 @@ func _load_entry_to_ui(entry: Dictionary) -> void:
 	_update_ground()
 	if tgt != "":
 		_load_remote_target(tgt)
+	qr_check.set_pressed_no_signal(str(entry.get("trigger", "")) != "picture")
+	_update_qr_check()
 
 	_set_content_type("video" if is_video else "model", false)
 
@@ -1517,6 +1525,7 @@ func _on_target_picked(path: String) -> void:
 	target_thumb.texture = target_tex
 	target_thumb.visible = true
 	_update_ground()
+	_update_qr_check()
 	_set_status("Trigger picture: %s. %s" % [path.get_file(), hint], hint.begins_with("Warning"))
 
 
@@ -1528,6 +1537,15 @@ func _remove_target() -> void:
 	target_thumb.texture = null
 	target_thumb.visible = false
 	_update_ground()
+	_update_qr_check()
+
+
+## "Picture only" needs a trigger picture; without one the QR option stays on.
+func _update_qr_check() -> void:
+	var has_target := picked_target != "" or (not target_removed and str(models.get(selected_key, {}).get("target", "")) != "")
+	qr_check.disabled = not has_target
+	if not has_target:
+		qr_check.set_pressed_no_signal(true)
 
 
 ## Rough check of how recognisable a picture is: phones need detail and contrast to find it.
@@ -2183,6 +2201,10 @@ func _on_upload() -> void:
 		_progress_next()
 	elif target_removed:
 		entry.erase("target")
+	if qr_check.button_pressed or not entry.has("target"):
+		entry.erase("trigger")
+	else:
+		entry["trigger"] = "picture"     # picture only: the AR viewer ignores its QR code
 
 	# 2) textures loaded from this PC (3D models only)
 	for nm in (mat_overrides.keys() if content_type == "model" else []):
