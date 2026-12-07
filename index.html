@@ -730,21 +730,29 @@ const trackCtx = trackCanvas.getContext('2d', { willReadFrequently: true });
 
 // Fast frame capture on the GPU. Copying a camera frame through a 2D canvas (drawImage + getImageData)
 // takes 50+ ms on some Android phones (e.g. Mali GPUs) because the frame is converted on the CPU.
-// Instead the frame is uploaded to WebGL as a texture (GPU-to-GPU), scaled down there, and only the
-// small result is read back. Falls back to the 2D canvas if WebGL is unavailable (or with ?capture=2d).
+// Instead the frame is uploaded to WebGL as a texture (GPU-to-GPU), turned grey and scaled down there,
+// and only the small result is read back.
+// With WebGL2 the read-back is also asynchronous: the frame is requested, and collected a few ms later
+// once the GPU has finished (a blocking read waits for ALL queued GPU work, ~20 ms on those phones).
+// The on-screen camera image is held back to the same frame, so the 3D stays in sync with it.
+// ?capture=sync uses the blocking GPU read, ?capture=2d the old 2D canvas.
 const glCapture = (() => {
-  if (params.get('capture') === '2d') return null;
+  const mode = params.get('capture');
+  if (mode === '2d') return null;
   try {
     const c = document.createElement('canvas');
-    const gl = c.getContext('webgl', { antialias: false, depth: false, stencil: false, alpha: false,
-      premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
+    const opts = { antialias: false, depth: false, stencil: false, alpha: false,
+      premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' };
+    let gl = mode === 'sync' ? null : c.getContext('webgl2', opts);
+    const gl2 = !!gl;
+    if (!gl) gl = c.getContext('webgl', opts);
     if (!gl) return null;
     const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o);
       if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
     const prog = gl.createProgram();
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }'));
-    // Converts to grey on the GPU and packs 4 neighbouring grey pixels into one RGBA pixel, so the read-back
-    // is a quarter of the size and arrives as ready-made grey bytes (same weights as toGray()).
+    // Converts to grey and packs 4 neighbouring grey pixels into one RGBA pixel, so the read-back is a quarter
+    // of the size and arrives as ready-made grey bytes (same weights as toGray()).
     // Output row 0 (read back first) samples the top of the video, so rows come out top-down like getImageData.
     gl.attachShader(prog, sh(gl.FRAGMENT_SHADER,
       '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n' +
@@ -771,37 +779,93 @@ const glCapture = (() => {
     let w = 0, h = 0, buf = null, failed = false;
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+
+    function setup(nw, nh) {
+      if (nw % 4) { failed = true; return false; }
+      if (nw === w && nh === h) return true;
+      w = nw; h = nh; c.width = w / 4; c.height = h; buf = new Uint8Array(w * h);
+      gl.bindTexture(gl.TEXTURE_2D, outTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w / 4, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { failed = true; return false; }
+      slots.forEach(freeSlot); slots.length = 0;
+      return true;
+    }
+    function draw(src) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, videoTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      gl.viewport(0, 0, w / 4, h);
+      gl.uniform2f(uSize, w, h);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // ---- async (WebGL2): a small ring of pending frames, each with its own pixel buffer and on-screen copy ----
+    const MAX_PENDING = 3;
+    const slots = [];      // { pbo, sync, seq, grey, hold, holdCtx, issueMs, busy }
+    function freeSlot(sl) { if (sl.sync) gl.deleteSync(sl.sync); gl.deleteBuffer(sl.pbo); }
+    function issue(src, seq, nw, nh, vw, vh) {
+      if (!setup(nw, nh)) return false;
+      const t = performance.now();
+      let sl = slots.find(x => !x.busy);
+      if (!sl) {
+        if (slots.length >= MAX_PENDING) return false;    // caller collects the oldest first
+        const hold = document.createElement('canvas');
+        sl = { pbo: gl.createBuffer(), sync: null, grey: new Uint8Array(w * h), hold, holdCtx: hold.getContext('2d'), busy: false };
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, sl.pbo);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, w * h, gl.STREAM_READ);
+        slots.push(sl);
+      }
+      // keep this exact camera frame for the screen, shown once its tracking result is ready
+      if (sl.hold.width !== vw || sl.hold.height !== vh) { sl.hold.width = vw; sl.hold.height = vh; }
+      sl.holdCtx.drawImage(src, 0, 0, vw, vh);
+      draw(src);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, sl.pbo);
+      gl.readPixels(0, 0, w / 4, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      sl.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      if (gl.getError() !== gl.NO_ERROR) { failed = true; return false; }
+      Object.assign(sl, { seq, busy: true, issueMs: performance.now() - t });
+      return true;
+    }
+    // Oldest finished frame, or null. force = wait for it (only when the ring is full).
+    function take(force) {
+      let sl = null;
+      for (const x of slots) if (x.busy && (!sl || x.seq < sl.seq)) sl = x;
+      if (!sl) return null;
+      if (!force && gl.getSyncParameter(sl.sync, gl.SYNC_STATUS) !== gl.SIGNALED) return null;
+      const t = performance.now();
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, sl.pbo);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, sl.grey);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.deleteSync(sl.sync); sl.sync = null; sl.busy = false;
+      return { grey: sl.grey, seq: sl.seq, hold: sl.hold, ms: sl.issueMs + performance.now() - t };
+    }
+
     return {
+      async: gl2,
       get ok() { return !failed && !gl.isContextLost(); },
+      get pending() { return slots.filter(x => x.busy).length; },
+      issue, take,
+      // blocking read: grey bytes, w × h
       read(src, nw, nh) {
-        if (nw % 4) { failed = true; return null; }
-        if (nw !== w || nh !== h) {
-          w = nw; h = nh; c.width = w / 4; c.height = h; buf = new Uint8Array(w * h);
-          gl.bindTexture(gl.TEXTURE_2D, outTex);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w / 4, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
-          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { failed = true; return null; }
-        }
-        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, videoTex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
-        gl.viewport(0, 0, w / 4, h);
-        gl.uniform2f(uSize, w, h);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (!setup(nw, nh)) return null;
+        draw(src);
         gl.readPixels(0, 0, w / 4, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
         if (gl.getError() !== gl.NO_ERROR) { failed = true; return null; }
-        return buf;   // grey, 1 byte per pixel, w × h
+        return buf;
       },
     };
   } catch (e) { console.warn('GPU capture unavailable', e); return null; }
 })();
-let captureMode = glCapture ? 'gpu' : '2d';
+let captureMode = glCapture ? (glCapture.async ? 'gpu-async' : 'gpu') : '2d';
 // Returns the current camera frame as grey bytes (Uint8Array, tw × th).
 function captureFrame() {
   if (glCapture && glCapture.ok) {
-    try { const r = glCapture.read(video, tw, th); if (r) return r; } catch (e) { console.warn(e); }
+    try { const r = glCapture.read(video, tw, th); if (r) { captureMode = 'gpu'; return r; } } catch (e) { console.warn(e); }
   }
   captureMode = '2d';
   trackCtx.drawImage(video, 0, 0, tw, th);
@@ -913,17 +977,37 @@ function watchFrames() { if (hasRVFC) video.requestVideoFrameCallback(() => { ne
 
 function processFrame(now) {
   if (!vw || !tw || video.readyState < 2) return;
-  if (hasRVFC) { if (!newFrame) return; newFrame = false; }
-  else { if (video.currentTime === lastVideoTime) return; lastVideoTime = video.currentTime; }
-  const seq = ++frameSeq;
+  let fresh = false;
+  if (hasRVFC) { if (newFrame) { fresh = true; newFrame = false; } }
+  else if (video.currentTime !== lastVideoTime) { lastVideoTime = video.currentTime; fresh = true; }
 
+  // Asynchronous GPU capture: request the new frame now, handle frames as soon as the GPU has them
+  // (checked every screen refresh, so usually within ~16 ms).
+  if (captureMode === 'gpu-async' && glCapture.ok) {
+    if (fresh) {
+      if (glCapture.pending >= 3) { const r = glCapture.take(true); if (r) handleFrame(r.grey, r.seq, r.hold, r.ms, now); }
+      if (!glCapture.issue(video, frameSeq + 1, tw, th, bg.width, bg.height)) {
+        if (!glCapture.ok) { captureMode = 'gpu'; return; }
+      } else frameSeq++;
+    }
+    let r;
+    while ((r = glCapture.take(false))) handleFrame(r.grey, r.seq, r.hold, r.ms, now);
+    return;
+  }
+
+  if (!fresh) return;
+  const t0 = performance.now();
+  const grey = captureFrame();
+  handleFrame(grey, ++frameSeq, video, performance.now() - t0, now);
+}
+
+// Track one captured frame (grey bytes) and show its camera image.
+function handleFrame(grey, seq, screenSrc, captureMs, now) {
   let t0 = performance.now();
-  bgCtx.drawImage(video, 0, 0, bg.width, bg.height);
+  bgCtx.drawImage(screenSrc, 0, 0, bg.width, bg.height);
   let t1 = performance.now();
-  const img = captureFrame();
+  const pyr = buildPyramid(new Float32Array(grey), tw, th, 5);
   let t2 = performance.now();
-  const pyr = buildPyramid(new Float32Array(img), tw, th, 5);
-  let t3 = performance.now();
   latest = { seq, pyr };
   recent.set(seq, pyr); recent.delete(seq - 15);
 
@@ -932,10 +1016,10 @@ function processFrame(now) {
     if (c) { history.set(seq, c); applyPose(c, now); }
   }
   history.delete(seq - 90);
-  if (DEBUG) perf.frame(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3);
+  if (DEBUG) perf.frame(t1 - t0, captureMs, t2 - t1, performance.now() - t2);
 
   // Re-check while tracking: QR codes every 400 ms (a quick local read), pictures every 800 ms (a full search)
-  if (!decodeBusy && (!tracker.active || now - lastDecodeAt > (trackKind === 'image' ? 800 : 400))) startDecode(img, pyr, seq, now);
+  if (!decodeBusy && (!tracker.active || now - lastDecodeAt > (trackKind === 'image' ? 800 : 400))) startDecode(grey, pyr, seq, now);
 }
 
 function onCodeText(text) {
@@ -1023,7 +1107,7 @@ const perf = (() => {
       `  = total   ${frameMs.toFixed(1).padStart(5)}\n` +
       `render 3D   ${f(a.ren, a.nr)} ms\n` +
       `detect      ${f(a.det, a.nd)} ms (${a.nd} in ${sec.toFixed(1)}s, worker)\n` +
-      `video ${vw}x${vh}  track ${tw}x${th}  capture ${captureMode === 'gpu' ? 'gpu-grey' : '2d'}\n` +
+      `video ${vw}x${vh}  track ${tw}x${th}  capture ${captureMode}\n` +
       `3D buffer ${db.x}x${db.y}  dpr ${devicePixelRatio.toFixed(2)}  rvfc ${hasRVFC ? 'yes' : 'no'}\n` +
       `gpu ${gpu}\n${navigator.userAgent.replace(/^Mozilla\/5\.0 /, '')}`;
     for (const k in acc) acc[k] = 0;
