@@ -124,7 +124,7 @@
       "collection": "ĐNT5 - Kiều Kiều Giai Nhân"
     },
     "scene-ho-ton-hien": {
-      "name": "SCENE HO TON HIEN",
+      "name": "Hồ Tôn HIến",
       "video": "models/scene-ho-ton-hien.mp4",
       "target": "models/scene-ho-ton-hien-target.png",
       "trigger": "picture",
