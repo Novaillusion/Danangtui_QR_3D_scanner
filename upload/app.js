@@ -812,7 +812,7 @@ async function fetchRemoteTextures(token) {
     const m = ov.map;
     if (!m || m.startsWith('local:') || texCache[m]) continue;
     try {
-      const url = m.startsWith('http') ? m : URL.createObjectURL(await gh.getBlob(m));
+      const url = m.startsWith('http') ? m : objUrl(await gh.getBlob(m));
       if (token !== loadToken) return;
       await loadTexture(m, url);
     } catch { /* missing texture: keep original */ }
@@ -889,7 +889,38 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 // =====================================================================================
 // Loading content into the preview
 // =====================================================================================
+// ---- Per-project resources: released when another project is opened, so nothing carries over ----
+let projectUrls = [];   // blob: URLs made for the open project (downloads and chosen files)
+function objUrl(blob) { const u = URL.createObjectURL(blob); projectUrls.push(u); return u; }
+function disposeMaterial(m) {
+  if (!m) return;
+  for (const v of Object.values(m)) if (v && v.isTexture) v.dispose();
+  if (m.uniforms) for (const u of Object.values(m.uniforms)) if (u.value && u.value.isTexture) u.value.dispose();
+  m.dispose();
+}
+// Free the GPU memory of the previewed model / video (geometry, materials, textures).
+function disposeContent() {
+  if (content) content.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(disposeMaterial);
+  });
+  for (const r of matRecs) { disposeMaterial(r.orig); disposeMaterial(r.clone); }
+}
+let entryGen = 0;       // changes whenever another project is opened; late downloads for the old one are dropped
+function releaseProject() {
+  entryGen++;
+  loadToken++;          // cancels model / video / texture loads still running for the old project
+  clearContent();
+  videoEl.removeAttribute('src'); videoEl.load();   // drop the old video from memory
+  for (const k of Object.keys(texCache)) { texCache[k].dispose(); delete texCache[k]; }
+  setGroundPicture(null);
+  $('targetThumb').removeAttribute('src');
+  for (const u of projectUrls) URL.revokeObjectURL(u);
+  projectUrls = [];
+}
+
 function clearContent() {
+  disposeContent();
   if (content) { wrap.remove(content); content = null; }
   mixer = null; videoMesh = null; matRecs = [];
   videoEl.pause();
@@ -971,19 +1002,19 @@ function placeVideo() {
   else { videoMesh.rotation.x = -Math.PI / 2; videoMesh.position.y = 0.002; }
 }
 async function urlFor(path) {
-  return path.startsWith('http') ? path : URL.createObjectURL(await gh.getBlob(path));
+  return path.startsWith('http') ? path : objUrl(await gh.getBlob(path));
 }
 async function refreshPreview() {
   const token = ++loadToken;
   if (S.type === 'video') {
-    if (S.files.video) return showVideo(URL.createObjectURL(S.files.video), token);
+    if (S.files.video) return showVideo(objUrl(S.files.video), token);
     if (S.remote.video) {
       try { return showVideo(await urlFor(S.remote.video), token); } catch (e) { return status('Could not download the video: ' + e.message, 'bad'); }
     }
     clearContent();
     return;
   }
-  if (S.files.model) return showModel(URL.createObjectURL(S.files.model), S.files.model.name.split('.').pop().toLowerCase(), token);
+  if (S.files.model) return showModel(objUrl(S.files.model), S.files.model.name.split('.').pop().toLowerCase(), token);
   if (S.remote.file && S.remote.file !== 'builtin') {
     try { return showModel(await urlFor(S.remote.file), S.remote.file.split('?')[0].split('.').pop().toLowerCase(), token); }
     catch (e) { return status('Could not download the model: ' + e.message, 'bad'); }
@@ -993,13 +1024,30 @@ async function refreshPreview() {
 }
 
 // trigger picture on the ground + recognisability check (uses the AR viewer's own detector)
-async function showTarget(url) {
-  if (!url) {
-    ground.geometry.dispose();
+// Put a picture on the ground (img), or the stand-in QR code (null). Frees the previous picture.
+function setGroundPicture(img) {
+  const old = ground.material.map;
+  if (old && old !== fakeQR) old.dispose();
+  ground.geometry.dispose();
+  if (!img) {
     ground.geometry = new THREE.PlaneGeometry(1, 1);
     ground.material.map = fakeQR;
-    ground.material.needsUpdate = true;
     paper.visible = true;
+  } else {
+    const t = new THREE.Texture(img);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.needsUpdate = true;
+    ground.geometry = new THREE.PlaneGeometry(1, img.naturalHeight / img.naturalWidth);
+    ground.material.map = t;
+    paper.visible = false;
+  }
+  ground.material.needsUpdate = true;
+}
+let targetGen = 0;
+async function showTarget(url) {
+  const gen = ++targetGen;    // only the latest call may change the picture
+  if (!url) {
+    setGroundPicture(null);
     $('targetThumb').hidden = true;
     $('targetHint').textContent = '';
     return;
@@ -1008,15 +1056,8 @@ async function showTarget(url) {
   img.crossOrigin = 'anonymous';
   img.src = url;
   await img.decode();
-  const t = new THREE.Texture(img);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.needsUpdate = true;
-  const a = img.naturalHeight / img.naturalWidth;
-  ground.geometry.dispose();
-  ground.geometry = new THREE.PlaneGeometry(1, a);
-  ground.material.map = t;
-  ground.material.needsUpdate = true;
-  paper.visible = false;
+  if (gen !== targetGen) return;   // another project / picture was chosen meanwhile
+  setGroundPicture(img);
   $('targetThumb').src = url;
   $('targetThumb').hidden = false;
   // how many distinctive points the phone will find in it
@@ -1058,6 +1099,8 @@ function showPage(name) {
 }
 
 function loadEntry(key) {
+  releaseProject();
+  const gen = entryGen;
   const e = key ? JSON.parse(JSON.stringify(S.models[key] || {})) : {};
   S.key = key;
   S.files = { model: null, video: null, target: null, textures: {} };
@@ -1098,8 +1141,12 @@ function loadEntry(key) {
   setBusy(S.busy);
   renderList();
   refreshPreview();
-  if (S.remote.target) urlFor(S.remote.target).then(showTarget).catch(() => showTarget(''));
-  else showTarget('');
+  showTarget('');
+  if (S.remote.target) {
+    urlFor(S.remote.target)
+      .then((u) => { if (gen === entryGen) return showTarget(u); })
+      .catch(() => { if (gen === entryGen) showTarget(''); });
+  }
 }
 
 function pickModel(file) {
@@ -1136,12 +1183,12 @@ function pickTarget(file) {
   S.targetRemoved = false;
   setTimeout(updateQrChk);
   $('targetName').textContent = file.name;
-  showTarget(URL.createObjectURL(file));
+  showTarget(objUrl(file));
 }
 async function pickTexture(file) {
   const sel = $('matSel').value || '*';
   const key = 'local:' + file.name;
-  await loadTexture(key, URL.createObjectURL(file));
+  await loadTexture(key, objUrl(file));
   S.files.textures[sel] = file;
   (S.overrides[sel] ||= {}).map = key;
   applyMaterials();
