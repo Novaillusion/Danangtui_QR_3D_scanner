@@ -63,7 +63,8 @@
       },
       "videoPlacement": "flat",
       "loop": true,
-      "sound": false
+      "sound": false,
+      "collection": "ĐNT2 - Nghệ"
     }
   },
   "collections": [
