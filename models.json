@@ -207,6 +207,34 @@
       "loop": true,
       "sound": false,
       "collection": "ĐNT5 - Kiều Kiều Giai Nhân"
+    },
+    "scene-tu-hai": {
+      "name": "SCENE TU HAI",
+      "video": "models/scene-tu-hai.mp4",
+      "target": "models/scene-tu-hai-target.png",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": 1,
+      "type": "video",
+      "chromaKey": {
+        "enabled": false,
+        "color": "#00ff00",
+        "similarity": 0.4,
+        "smoothness": 0.08,
+        "spill": 0.1
+      },
+      "videoPlacement": "flat",
+      "loop": true,
+      "sound": false,
+      "collection": "ĐNT5 - Kiều Kiều Giai Nhân"
     }
   },
   "collections": [
