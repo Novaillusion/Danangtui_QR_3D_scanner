@@ -8,7 +8,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
-import { createVideoMaterial, setChroma, DEFAULT_CHROMA } from '../chroma.js';
+import { createVideoMaterial, setChroma, DEFAULT_CHROMA } from '../chroma.js?v=2';
 import { convertVideo, canConvert, isContainerSupported, QUALITIES } from './convert.js?v=2';
 
 const $ = (id) => document.getElementById(id);
@@ -983,8 +983,7 @@ async function showVideo(url, token) {
     return;
   }
   if (token !== loadToken) return;
-  const tex = new THREE.VideoTexture(videoEl);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  const tex = new THREE.VideoTexture(videoEl);   // colour handling: see chroma.js
   const aspect = (videoEl.videoHeight || 9) / (videoEl.videoWidth || 16);
   videoMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, aspect), createVideoMaterial(THREE, tex, S.chroma));
   videoMesh.renderOrder = 2;

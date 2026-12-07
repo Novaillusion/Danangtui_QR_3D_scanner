@@ -11,7 +11,12 @@
 
 export const DEFAULT_CHROMA = { enabled: false, color: '#00ff00', similarity: 0.4, smoothness: 0.08, spill: 0.1 };
 
+// Colours: the video's pixels are used exactly as stored (display / sRGB values) and written straight
+// to the screen. The texture is therefore marked "no colour space" so three.js doesn't convert it, and
+// the shader doesn't add an output conversion – otherwise the video is gamma-corrected twice and
+// looks too bright and washed out.
 export function createVideoMaterial(THREE, texture, chroma) {
+  texture.colorSpace = THREE.NoColorSpace;
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       map: { value: texture },
@@ -41,18 +46,16 @@ export function createVideoMaterial(THREE, texture, chroma) {
                     rgb.r * 0.5 + rgb.g * -0.419 + rgb.b * -0.081 + 0.5);
       }
       void main() {
-        vec4 c = texture2D(map, vUv);
-        vec3 srgb = pow(max(c.rgb, 0.0), vec3(1.0 / 2.2));        // key in display colours
+        vec4 c = texture2D(map, vUv);                  // display (sRGB) colours, as in the video file
         if (keyOn) {
-          float d = distance(chromaUV(srgb), chromaUV(keyColor)) - similarity;
+          float d = distance(chromaUV(c.rgb), chromaUV(keyColor)) - similarity;
           c.a *= pow(clamp(d / max(smoothness, 0.0001), 0.0, 1.0), 1.5);
           float spillAmt = pow(clamp(d / max(spill, 0.0001), 0.0, 1.0), 1.5);
           float grey = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
           c.rgb = mix(vec3(grey), c.rgb, spillAmt);
         }
         if (c.a < 0.003) discard;
-        gl_FragColor = c;
-        #include <colorspace_fragment>
+        gl_FragColor = c;                              // already display colours: no output conversion
       }`,
     transparent: true,
     depthWrite: false,

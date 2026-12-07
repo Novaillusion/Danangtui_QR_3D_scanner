@@ -99,7 +99,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { QRTracker, toGray, buildPyramid, QR_SQUARE } from './tracker.js';
-import { createVideoMaterial } from './chroma.js';
+import { createVideoMaterial } from './chroma.js?v=2';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ---------- DOM ----------
@@ -430,8 +430,7 @@ async function buildVideo(entry) {
   const v = await getVideoEl(entry.video);
   v.loop = entry.loop !== false;
   await videoReady(v);
-  const tex = new THREE.VideoTexture(v);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  const tex = new THREE.VideoTexture(v);   // colour handling: see chroma.js
   const aspect = (v.videoHeight || 9) / (v.videoWidth || 16);
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, aspect), createVideoMaterial(THREE, tex, entry.chromaKey));
   mesh.renderOrder = 2;
