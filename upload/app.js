@@ -9,7 +9,7 @@ import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { createVideoMaterial, setChroma, DEFAULT_CHROMA } from '../chroma.js';
-import { convertVideo, canConvert, isContainerSupported, QUALITIES } from './convert.js?v=1';
+import { convertVideo, canConvert, isContainerSupported, QUALITIES } from './convert.js?v=2';
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1176,15 +1176,18 @@ const needsLighter = (f) => canConvert() && isContainerSupported(f.name) && (!/\
 function pickVideo(file, opts = {}) {
   if (!opts.checked && needsLighter(file)) { offerConvert(file, false); return; }
   S.files.video = file;
-  $('videoLighter').hidden = !(canConvert() && isContainerSupported(file.name));
-  if (!/\.(mp4|m4v)$/i.test(file.name)) status(`${file.name} is not an MP4 – it may not play on Android phones. Convert it in Chrome or Edge, or export an MP4.`, 'warn');
+  const convertible = canConvert() && isContainerSupported(file.name);
+  $('videoLighter').hidden = !convertible;
   $('videoName').textContent = file.name;
   if (!$('nameIn').value.trim()) { $('nameIn').value = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '); nameChanged(); }
   setType('video');
-  refreshPreview();
-  const mb = file.size / 1048576;
-  if (mb > MAX_MB) status(`${file.name} is ${mb.toFixed(0)} MB – the limit is ${MAX_MB} MB. Export it at 720p first.`, 'bad');
-  else if (mb > 30) status(`${file.name} is ${mb.toFixed(0)} MB – it will work, but under 30 MB loads faster on phones.`, 'warn');
+  // the message about this file is shown once the preview has loaded (which sets its own message)
+  const mb = file.size / 1048576, fix = convertible ? ' Use “Make lighter…” to convert it.' : ' Export it at 720p first.';
+  let note = opts.note || '', kind = opts.noteKind || 'good';
+  if (mb > MAX_MB) { note = `${file.name} is ${mb.toFixed(0)} MB – the limit is ${MAX_MB} MB.` + fix; kind = 'bad'; }
+  else if (!/\.(mp4|m4v)$/i.test(file.name)) { note = `${file.name} is not an MP4 – it may not play on Android phones.` + (convertible ? fix : ' Export an MP4.'); kind = 'warn'; }
+  else if (mb > 30 && !note) { note = `${file.name} is ${mb.toFixed(0)} MB – it will work, but under 30 MB loads faster on phones.` + (convertible ? fix : ''); kind = 'warn'; }
+  refreshPreview().then(() => { if (note && S.files.video === file) status(note, kind); });
 }
 // ---------- Convert dialog ----------
 let convAbort = null;
@@ -1236,9 +1239,8 @@ function offerConvert(file, manual) {
       }
       d.close();
       convAbort = null;
-      pickVideo(r.file, { checked: true });
-      status(`Converted: ${fmt(mb)} MB → ${fmt(outMb)} MB (${r.width}×${r.height}, ${r.fps} fps).` + (r.notes.length ? ' ' + r.notes.join(' ') : ''),
-        r.notes.length ? 'warn' : 'good');
+      pickVideo(r.file, { checked: true, noteKind: r.notes.length ? 'warn' : 'good',
+        note: `Converted: ${fmt(mb)} MB → ${fmt(outMb)} MB (${r.width}×${r.height}, ${r.fps} fps).` + (r.notes.length ? ' ' + r.notes.join(' ') : '') });
     } catch (e) {
       if (e.kind === 'cancel') { d.close(); convAbort = null; status('Conversion cancelled.'); return; }
       console.error(e);
