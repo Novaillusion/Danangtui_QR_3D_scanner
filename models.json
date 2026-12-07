@@ -181,7 +181,7 @@
       "collection": "ĐNT5 - Kiều Kiều Giai Nhân"
     },
     "scene-thuc-ong": {
-      "name": "SCENE THUC ONG",
+      "name": "Thúc Ông",
       "video": "models/scene-thuc-ong.mp4",
       "target": "models/scene-thuc-ong-target.png",
       "position": [
