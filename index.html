@@ -589,7 +589,8 @@ function layout() {
   renderer.setSize(w, h, false);
   const bgc = $('bg'); if (bgc.width !== vw || bgc.height !== vh) { bgc.width = vw; bgc.height = vh; }
   ts = Math.min(1, TRACK_MAX_SIDE / Math.max(vw, vh));
-  tw = Math.round(vw * ts); th = Math.round(vh * ts);
+  tw = Math.max(4, Math.round(vw * ts / 4) * 4);   // multiple of 4 for the GPU capture
+  ts = tw / vw; th = Math.round(vh * ts);
   trackCanvas.width = tw; trackCanvas.height = th;
   tracker.reset(); history.clear(); recent.clear();
   focal = (Math.max(vw, vh) / 2) / Math.tan(THREE.MathUtils.degToRad(ASSUMED_FOV_DEG) / 2);
@@ -680,14 +681,16 @@ function poseFromCorners(corners, plane = QR_SQUARE) {
 // worker.js finds QR codes (jsQR) and trigger pictures (imagetarget.js).
 let worker = null;
 try {
-  worker = new Worker('worker.js');
+  worker = new Worker('worker.js?v=2');   // bump when worker.js / imagetarget.js change (grey input since v2)
   worker.onerror = () => { worker = null; };   // fall back to main-thread QR decoding
 } catch (e) { worker = null; }
 
 function detect(buf, w, h, qrRect, image) {
   if (!worker) {
     if (!qrRect) return Promise.resolve({ found: false });
-    const code = window.jsQR(new Uint8ClampedArray(buf), w, h, { inversionAttempts: 'dontInvert' });
+    const g = new Uint8Array(buf), rgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < g.length; i++) { rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = g[i]; rgba[4 * i + 3] = 255; }
+    const code = window.jsQR(rgba, w, h, { inversionAttempts: 'dontInvert' });
     if (!code) return Promise.resolve({ found: false });
     const L = code.location;
     return Promise.resolve({ found: true, kind: 'qr', text: code.data,
@@ -740,9 +743,16 @@ const glCapture = (() => {
       if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
     const prog = gl.createProgram();
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }'));
+    // Converts to grey on the GPU and packs 4 neighbouring grey pixels into one RGBA pixel, so the read-back
+    // is a quarter of the size and arrives as ready-made grey bytes (same weights as toGray()).
     // Output row 0 (read back first) samples the top of the video, so rows come out top-down like getImageData.
-    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, 'precision mediump float; uniform sampler2D t; uniform vec2 size;' +
-      'void main(){ gl_FragColor = texture2D(t, gl_FragCoord.xy / size); }'));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER,
+      '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n' +
+      'uniform sampler2D t; uniform vec2 size;' +
+      'const vec3 W = vec3(77.0, 150.0, 29.0) / 256.0;' +
+      'float g(float x, float y){ return dot(texture2D(t, vec2(x / size.x, y)).rgb, W); }' +
+      'void main(){ float x = floor(gl_FragCoord.x) * 4.0 + 0.5, y = gl_FragCoord.y / size.y;' +
+      '  gl_FragColor = vec4(g(x, y), g(x + 1.0, y), g(x + 2.0, y), g(x + 3.0, y)); }'));
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
     gl.useProgram(prog);
@@ -764,10 +774,11 @@ const glCapture = (() => {
     return {
       get ok() { return !failed && !gl.isContextLost(); },
       read(src, nw, nh) {
+        if (nw % 4) { failed = true; return null; }
         if (nw !== w || nh !== h) {
-          w = nw; h = nh; c.width = w; c.height = h; buf = new Uint8Array(w * h * 4);
+          w = nw; h = nh; c.width = w / 4; c.height = h; buf = new Uint8Array(w * h);
           gl.bindTexture(gl.TEXTURE_2D, outTex);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w / 4, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
           gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
           gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
           if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { failed = true; return null; }
@@ -776,24 +787,27 @@ const glCapture = (() => {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, videoTex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
-        gl.viewport(0, 0, w, h);
+        gl.viewport(0, 0, w / 4, h);
         gl.uniform2f(uSize, w, h);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
-        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+        gl.readPixels(0, 0, w / 4, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
         if (gl.getError() !== gl.NO_ERROR) { failed = true; return null; }
-        return { data: buf, width: w, height: h };
+        return buf;   // grey, 1 byte per pixel, w × h
       },
     };
   } catch (e) { console.warn('GPU capture unavailable', e); return null; }
 })();
 let captureMode = glCapture ? 'gpu' : '2d';
+// Returns the current camera frame as grey bytes (Uint8Array, tw × th).
 function captureFrame() {
   if (glCapture && glCapture.ok) {
     try { const r = glCapture.read(video, tw, th); if (r) return r; } catch (e) { console.warn(e); }
   }
   captureMode = '2d';
   trackCtx.drawImage(video, 0, 0, tw, th);
-  return trackCtx.getImageData(0, 0, tw, th);
+  const d = trackCtx.getImageData(0, 0, tw, th).data, g = new Uint8Array(tw * th);
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+  return g;
 }
 const bg = $('bg'), bgCtx = bg.getContext('2d');
 const tracker = new QRTracker();
@@ -858,7 +872,7 @@ function startDecode(img, pyr, seq, now) {
   } else if (tracker.active && trackKind === 'image') {
     qrRect = null;
   }
-  const buf = img.data.slice().buffer;
+  const buf = img.slice().buffer;   // grey bytes
   decodeBusy = true;
   lastDecodeAt = now;
   const td = performance.now();
@@ -908,7 +922,7 @@ function processFrame(now) {
   let t1 = performance.now();
   const img = captureFrame();
   let t2 = performance.now();
-  const pyr = buildPyramid(toGray(img.data, tw, th), tw, th, 5);
+  const pyr = buildPyramid(new Float32Array(img), tw, th, 5);
   let t3 = performance.now();
   latest = { seq, pyr };
   recent.set(seq, pyr); recent.delete(seq - 15);
@@ -920,7 +934,8 @@ function processFrame(now) {
   history.delete(seq - 90);
   if (DEBUG) perf.frame(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3);
 
-  if (!decodeBusy && (!tracker.active || now - lastDecodeAt > 400)) startDecode(img, pyr, seq, now);
+  // Re-check while tracking: QR codes every 400 ms (a quick local read), pictures every 800 ms (a full search)
+  if (!decodeBusy && (!tracker.active || now - lastDecodeAt > (trackKind === 'image' ? 800 : 400))) startDecode(img, pyr, seq, now);
 }
 
 function onCodeText(text) {
@@ -1008,7 +1023,7 @@ const perf = (() => {
       `  = total   ${frameMs.toFixed(1).padStart(5)}\n` +
       `render 3D   ${f(a.ren, a.nr)} ms\n` +
       `detect      ${f(a.det, a.nd)} ms (${a.nd} in ${sec.toFixed(1)}s, worker)\n` +
-      `video ${vw}x${vh}  track ${tw}x${th}  capture ${captureMode}\n` +
+      `video ${vw}x${vh}  track ${tw}x${th}  capture ${captureMode === 'gpu' ? 'gpu-grey' : '2d'}\n` +
       `3D buffer ${db.x}x${db.y}  dpr ${devicePixelRatio.toFixed(2)}  rvfc ${hasRVFC ? 'yes' : 'no'}\n` +
       `gpu ${gpu}\n${navigator.userAgent.replace(/^Mozilla\/5\.0 /, '')}`;
     for (const k in acc) acc[k] = 0;

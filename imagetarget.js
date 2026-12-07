@@ -34,26 +34,27 @@
     return { data: out, w: nw, h: nh };
   }
 
-  // Separable box blur, radius r, applied twice (≈ Gaussian).
+  // Separable box blur, radius r, applied twice (≈ Gaussian). Row-major passes with clamped edges.
   function blur(src, w, h, r) {
-    let a = src, b = new Float32Array(w * h);
+    const k = 1 / (2 * r + 1), b = new Float32Array(w * h), acc = new Float32Array(w);
+    let a = src;
     for (let pass = 0; pass < 2; pass++) {
       for (let y = 0; y < h; y++) {
-        let acc = 0; const row = y * w;
-        for (let x = -r; x <= r; x++) acc += a[row + Math.min(w - 1, Math.max(0, x))];
+        const row = y * w; let s = 0;
+        for (let x = -r; x <= r; x++) s += a[row + (x < 0 ? 0 : x > w - 1 ? w - 1 : x)];
         for (let x = 0; x < w; x++) {
-          b[row + x] = acc / (2 * r + 1);
-          acc += a[row + Math.min(w - 1, x + r + 1)] - a[row + Math.max(0, x - r)];
+          b[row + x] = s * k;
+          const xa = x + r + 1, xr = x - r;
+          s += a[row + (xa > w - 1 ? w - 1 : xa)] - a[row + (xr < 0 ? 0 : xr)];
         }
       }
       const c = new Float32Array(w * h);
-      for (let x = 0; x < w; x++) {
-        let acc = 0;
-        for (let y = -r; y <= r; y++) acc += b[Math.min(h - 1, Math.max(0, y)) * w + x];
-        for (let y = 0; y < h; y++) {
-          c[y * w + x] = acc / (2 * r + 1);
-          acc += b[Math.min(h - 1, y + r + 1) * w + x] - b[Math.max(0, y - r) * w + x];
-        }
+      acc.fill(0);
+      for (let y = -r; y <= r; y++) { const rr = (y < 0 ? 0 : y > h - 1 ? h - 1 : y) * w; for (let x = 0; x < w; x++) acc[x] += b[rr + x]; }
+      for (let y = 0; y < h; y++) {
+        const row = y * w, ya = y + r + 1, yr = y - r;
+        const ra = (ya > h - 1 ? h - 1 : ya) * w, rr = (yr < 0 ? 0 : yr) * w;
+        for (let x = 0; x < w; x++) { c[row + x] = acc[x] * k; acc[x] += b[ra + x] - b[rr + x]; }
       }
       a = c;
     }

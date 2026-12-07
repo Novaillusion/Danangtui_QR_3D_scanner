@@ -1,6 +1,6 @@
 // Detection worker: finds QR codes (jsQR) and trigger pictures (imagetarget.js) in camera frames,
 // off the main thread so rendering never waits.
-importScripts('https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', 'imagetarget.js');
+importScripts('https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', 'imagetarget.js?v=5');
 
 let targets = [];   // prepared trigger pictures: { id, aspect, n, x, y, desc }
 
@@ -16,17 +16,17 @@ onmessage = (e) => {
     return;   // no reply: replies are reserved for detect requests
   }
 
-  // detect request: full frame RGBA; qrRect = where to look for a QR code (null = don't); image = look for pictures
+  // detect request: full frame as grey bytes (1 per pixel); qrRect = where to look for a QR code (null = don't);
+  // image = look for pictures
   const { buf, w, h, qrRect, image } = m;
-  const rgba = new Uint8ClampedArray(buf);
+  const grey = new Uint8Array(buf);
 
   if (qrRect) {
-    let data = rgba, cw = w, ch = h;
-    if (qrRect.x || qrRect.y || qrRect.w !== w || qrRect.h !== h) {
-      cw = qrRect.w; ch = qrRect.h;
-      data = new Uint8ClampedArray(cw * ch * 4);
-      for (let y = 0; y < ch; y++)
-        data.set(rgba.subarray(((qrRect.y + y) * w + qrRect.x) * 4, ((qrRect.y + y) * w + qrRect.x + cw) * 4), y * cw * 4);
+    // jsQR wants RGBA: expand just the search area
+    const cw = qrRect.w, ch = qrRect.h, data = new Uint8ClampedArray(cw * ch * 4);
+    for (let y = 0; y < ch; y++) {
+      let i = (qrRect.y + y) * w + qrRect.x, o = y * cw * 4;
+      for (let x = 0; x < cw; x++, i++, o += 4) { const v = grey[i]; data[o] = data[o + 1] = data[o + 2] = v; data[o + 3] = 255; }
     }
     const code = jsQR(data, cw, ch, { inversionAttempts: 'dontInvert' });
     if (code) {
@@ -38,7 +38,7 @@ onmessage = (e) => {
   }
 
   if (image && targets.length) {
-    const gray = ImageTarget.rgbaToGray(rgba, w, h);
+    const gray = new Float32Array(grey);
     const F = ImageTarget.frameFeatures(gray, w, h);
     let best = null;
     for (const t of targets) {

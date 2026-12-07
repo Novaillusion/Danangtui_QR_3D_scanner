@@ -78,6 +78,9 @@ After that only the password is needed on any device. Use a strong password (12+
 - Camera access requires HTTPS (GitHub Pages is fine) or `localhost`.
 - If the model looks slightly too near or far, adjust `ASSUMED_FOV_DEG` in `index.html`.
 - Best results: printed code ≥ 5 cm wide, good lighting.
+- Performance check: open `https://ar.danangtui.vn/?debug` to see frame rates and the milliseconds spent per step
+  (camera capture, tracking, 3D rendering, detection) on that phone. Add `&capture=2d` to compare with the
+  old 2D-canvas capture, or `&track=480` to try a smaller tracking image.
 
 ## Run locally
 ```
