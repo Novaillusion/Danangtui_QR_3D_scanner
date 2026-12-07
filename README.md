@@ -65,6 +65,15 @@ undo/redo. **Password-protected**: on first use you paste your GitHub token once
 the token is stored in the repo only encrypted with that password (`upload/vault.json`, PBKDF2 600k + AES-256-GCM).
 After that only the password is needed on any device. Use a strong password (12+ characters).
 
+- **Collections** – group projects in the outliner (folder button; drag projects onto a collection, or use
+  Content → Collection). Saved in `models.json` (`"collections"` + each entry's `"collection"`); the viewer ignores them.
+- **Drafts** – tick *Draft* (or save without a model / video) to keep unfinished work. Drafts are saved in
+  `models.json` with `"draft": true` and are hidden from the AR viewer until published.
+- **Video conversion** – .mov files and videos over 30 MB are offered a conversion to a light H.264 MP4
+  (540p / 720p / 1080p) in the browser (Chrome / Edge, WebCodecs, `upload/convert.js`). ProRes / DNxHR can't be
+  decoded by browsers: export those as MP4 from DaVinci Resolve.
+- **Resizable panels** – drag the borders between panels; double-click to reset.
+
 ## How it works
 1. **Find** – [jsQR](https://github.com/cozmo/jsQR) decodes the QR code in a Web Worker and returns its four corners.
 2. **Track** – `tracker.js` follows ~80 feature points inside the code from frame to frame with pyramidal
