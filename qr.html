@@ -84,7 +84,7 @@ function drawQR(text, px = 1024) {
         'If you just uploaded it, wait a minute for the website to update, then reload this page.';
     }
     // picture-only content needs the viewer open first: one general code that just opens it
-    if (!only && entries.some(([, e]) => e.trigger === 'picture')) {
+    if (!only && entries.some(([, e]) => e.trigger === 'picture' && !e.draft)) {
       const card = document.createElement('div');
       card.className = 'card';
       const canvas = drawQR(base);
@@ -104,6 +104,12 @@ function drawQR(text, px = 1024) {
       card.className = 'card';
       const canvas = drawQR(text);
       const h2 = document.createElement('h2'); h2.textContent = entry.name || key;
+      if (entry.draft) {   // printable already; shows content once it is published
+        const tag = document.createElement('span');
+        tag.textContent = ' · draft, not live yet';
+        tag.style.cssText = 'font-weight:400;color:#b26b00;font-size:.8em';
+        h2.append(tag);
+      }
       const code = document.createElement('code'); code.textContent = text;
       const dl = document.createElement('button'); dl.textContent = 'Download PNG';
       dl.onclick = () => {

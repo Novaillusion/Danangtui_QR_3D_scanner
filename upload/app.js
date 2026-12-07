@@ -9,6 +9,7 @@ import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { createVideoMaterial, setChroma, DEFAULT_CHROMA } from '../chroma.js';
+import { convertVideo, canConvert, isContainerSupported, QUALITIES } from './convert.js?v=1';
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1140,7 +1141,9 @@ function loadEntry(key) {
   $('qrChk').checked = e.trigger !== 'picture';
   updateQrChk();
   $('vpTitle').textContent = key ? 'Edit: ' + (e.name || key) : 'New content';
-  $('uploadLbl').textContent = key ? 'Save changes' : 'Upload';
+  $('draftChk').checked = !!e.draft;
+  $('videoLighter').hidden = true;
+  updateUploadLabel();
   setBusy(S.busy);
   renderList();
   refreshPreview();
@@ -1150,6 +1153,10 @@ function loadEntry(key) {
       .then((u) => { if (gen === entryGen) return showTarget(u); })
       .catch(() => { if (gen === entryGen) showTarget(''); });
   }
+}
+
+function updateUploadLabel() {
+  $('uploadLbl').textContent = $('draftChk').checked ? 'Save draft' : S.key ? 'Save changes' : 'Upload';
 }
 
 function pickModel(file) {
@@ -1164,8 +1171,13 @@ function pickModel(file) {
   refreshPreview();
   if (file.size > MAX_MB * 1048576) status(`${file.name} is ${(file.size / 1048576).toFixed(0)} MB – the limit is ${MAX_MB} MB.`, 'bad');
 }
-function pickVideo(file) {
+// .mov files and big videos: offer to convert them to a light MP4 first
+const needsLighter = (f) => canConvert() && isContainerSupported(f.name) && (!/\.mp4$/i.test(f.name) || f.size > 30 * 1048576);
+function pickVideo(file, opts = {}) {
+  if (!opts.checked && needsLighter(file)) { offerConvert(file, false); return; }
   S.files.video = file;
+  $('videoLighter').hidden = !(canConvert() && isContainerSupported(file.name));
+  if (!/\.(mp4|m4v)$/i.test(file.name)) status(`${file.name} is not an MP4 – it may not play on Android phones. Convert it in Chrome or Edge, or export an MP4.`, 'warn');
   $('videoName').textContent = file.name;
   if (!$('nameIn').value.trim()) { $('nameIn').value = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '); nameChanged(); }
   setType('video');
@@ -1174,6 +1186,72 @@ function pickVideo(file) {
   if (mb > MAX_MB) status(`${file.name} is ${mb.toFixed(0)} MB – the limit is ${MAX_MB} MB. Export it at 720p first.`, 'bad');
   else if (mb > 30) status(`${file.name} is ${mb.toFixed(0)} MB – it will work, but under 30 MB loads faster on phones.`, 'warn');
 }
+// ---------- Convert dialog ----------
+let convAbort = null;
+function offerConvert(file, manual) {
+  const d = $('convDlg'), mb = file.size / 1048576, isMp4 = /\.(mp4|m4v)$/i.test(file.name);
+  const fmt = (v) => v.toFixed(v < 10 ? 1 : 0);
+  $('convInfo').textContent = `${file.name} · ${fmt(mb)} MB. ` +
+    (isMp4 ? (mb > 30 ? 'Big videos take long to load on phones. ' : '') : 'Phones (especially Android) play MP4 best. ') +
+    'Converting makes a small H.264 MP4 that plays smoothly in AR. Your original file is not changed.';
+  const q = $('convQ');
+  q.innerHTML = '';
+  for (const [k, v] of Object.entries(QUALITIES)) q.add(new Option(v.label, k));
+  q.value = QUALITIES[settings.convQ] ? settings.convQ : '720';
+  q.disabled = false;
+  $('convProg').hidden = true;
+  $('convBar').style.width = '0';
+  $('convMsg').textContent = '';
+  $('convMsg').className = '';
+  const go = $('convGo'), skip = $('convSkip'), cancel = $('convCancel');
+  go.hidden = false; go.disabled = false;
+  skip.hidden = manual; skip.disabled = mb > MAX_MB;
+  skip.title = mb > MAX_MB ? `Over the ${MAX_MB} MB limit – convert it` : '';
+  const idle = () => { convAbort = null; go.disabled = false; q.disabled = false; skip.disabled = mb > MAX_MB; };
+
+  skip.onclick = () => { d.close(); pickVideo(file, { checked: true }); };
+  cancel.onclick = () => { if (convAbort) convAbort.abort(); else d.close(); };
+  d.oncancel = (e) => { e.preventDefault(); cancel.onclick(); };
+  go.onclick = async () => {
+    settings.convQ = q.value; saveSettings();
+    convAbort = new AbortController();
+    go.disabled = true; q.disabled = true; skip.disabled = true;
+    $('convProg').hidden = false;
+    $('convMsg').textContent = '';
+    const t0 = performance.now();
+    try {
+      const r = await convertVideo(file, { quality: q.value, signal: convAbort.signal, onProgress: (p) => {
+        $('convBar').style.width = Math.round(p.frac * 100) + '%';
+        const sec = (performance.now() - t0) / 1000;
+        const left = p.frac > 0.03 ? Math.max(0, sec / p.frac * (1 - p.frac)) : null;
+        $('convStat').textContent = `${p.phase} ${Math.round(p.frac * 100)}%` +
+          (p.speed ? ` · ${p.speed.toFixed(1)}× real time` : '') + (left !== null && p.frac < 1 ? ` · about ${Math.ceil(left)} s left` : '');
+      } });
+      const outMb = r.file.size / 1048576;
+      if (outMb > MAX_MB) {
+        $('convMsg').className = 'bad';
+        $('convMsg').textContent = `The result is still ${fmt(outMb)} MB (limit ${MAX_MB} MB). Choose a lower quality, or shorten the video.`;
+        idle();
+        return;
+      }
+      d.close();
+      convAbort = null;
+      pickVideo(r.file, { checked: true });
+      status(`Converted: ${fmt(mb)} MB → ${fmt(outMb)} MB (${r.width}×${r.height}, ${r.fps} fps).` + (r.notes.length ? ' ' + r.notes.join(' ') : ''),
+        r.notes.length ? 'warn' : 'good');
+    } catch (e) {
+      if (e.kind === 'cancel') { d.close(); convAbort = null; status('Conversion cancelled.'); return; }
+      console.error(e);
+      $('convMsg').className = 'bad';
+      $('convMsg').textContent = e.message;
+      if (['codec', 'browser', 'container'].includes(e.kind)) go.hidden = true;
+      $('convProg').hidden = true;
+      idle();
+    }
+  };
+  d.showModal();
+}
+
 // "picture only" needs a trigger picture
 const hasTarget = () => !!(S.files.target || (S.remote.target && !S.targetRemoved));
 function updateQrChk() {
@@ -1242,6 +1320,12 @@ function makeItem(k, coll) {
     <button class="flat" data-a="delete" title="Delete"><svg class="i"><use href="#i-trash"/></svg></button></span>`;
   it.querySelector('.name').textContent = e.name || k;
   it.querySelector('.key').textContent = k;
+  if (e.draft) {
+    it.classList.add('draft');
+    const b = document.createElement('span');
+    b.className = 'badge'; b.textContent = 'draft'; b.title = 'Draft – not shown in the AR viewer';
+    it.querySelector('.key').before(b);
+  }
   it.addEventListener('click', (ev) => {
     const a = ev.target.closest('button')?.dataset.a;
     if (k !== S.key) loadEntry(k);
@@ -1521,8 +1605,16 @@ async function upload() {
   const isVideo = S.type === 'video';
   if (!/^[a-z0-9_-]+$/.test(key)) return status('Enter a QR key (letters a–z, numbers, - or _).', 'bad');
   if (key !== S.key && S.models[key]) return status(`The key '${key}' is already used. Pick another one.`, 'bad');
-  if (!isVideo && !S.files.model && !S.remote.file) return status('Choose a model file first.', 'bad');
-  if (isVideo && !S.files.video && !S.remote.video) return status('Choose a video file first.', 'bad');
+  const missing = isVideo ? !S.files.video && !S.remote.video : !S.files.model && !S.remote.file;
+  if (missing && !$('draftChk').checked) {
+    const what = isVideo ? 'video' : '3D model';
+    const ok = await ask('Save as a draft?', `“${name}” has no ${what} yet. Save it as a draft? Everything you've set so far is kept, ` +
+      `but it won't appear in the AR viewer. Add the ${what} later, untick “Draft” and save to publish it.`, { okText: 'Save draft' });
+    if (!ok) return;
+    $('draftChk').checked = true;
+    updateUploadLabel();
+  }
+  const isDraft = $('draftChk').checked;
 
   const ext = (f) => f.name.split('.').pop().toLowerCase();
   const jobs = [];
@@ -1583,6 +1675,7 @@ async function upload() {
 
     const coll = $('collSel').value;
     if (coll) entry.collection = coll; else delete entry.collection;
+    if (isDraft) entry.draft = true; else delete entry.draft;
 
     status(`Linking '${key}' to its QR code…`);
     const oldKey = S.key;
@@ -1597,11 +1690,17 @@ async function upload() {
     const uploaded = jobs.length > 0;
     setBusy(false);
     loadEntry(key);
-    status(`Done! '${name}' is saved. The website updates in about 1 minute.`, 'good');
-    const go = await ask(uploaded ? 'Upload successful' : 'Saved successfully',
-      `${uploaded ? 'Uploaded successfully!' : 'Changes saved successfully!'} “${name}” (QR key: ${key}) will appear on the website in about 1 minute.`,
-      { okText: 'Show QR code', cancelText: 'Close' });
-    if (go) showQR();
+    if (isDraft) {
+      status(`Draft '${name}' saved. It isn't shown in the AR viewer until you untick “Draft” and save.`, 'good');
+      await ask('Draft saved', `“${name}” is saved as a draft (QR key: ${key}). Open it from the list any time to continue. ` +
+        'It stays hidden from the AR viewer until you untick “Draft” and save.', { okText: 'OK', cancelText: false });
+    } else {
+      status(`Done! '${name}' is saved. The website updates in about 1 minute.`, 'good');
+      const go = await ask(uploaded ? 'Upload successful' : 'Saved successfully',
+        `${uploaded ? 'Uploaded successfully!' : 'Changes saved successfully!'} “${name}” (QR key: ${key}) will appear on the website in about 1 minute.`,
+        { okText: 'Show QR code', cancelText: 'Close' });
+      if (go) showQR();
+    }
   } catch (e) {
     console.error(e);
     status(e.message, 'bad');
@@ -1662,6 +1761,8 @@ $('newBtn').onclick = () => { loadEntry(''); showPage('content'); };
 $('settingsBtn').onclick = openSettings;
 $('refreshBtn').onclick = () => refreshList(S.key || undefined);
 $('newCollBtn').onclick = () => newCollection();
+$('draftChk').onchange = updateUploadLabel;
+$('videoLighter').onclick = () => { if (S.files.video) offerConvert(S.files.video, true); };
 
 // ---------- Resizable panels (sizes remembered in this browser) ----------
 {

@@ -134,6 +134,13 @@
   dialog h2 { margin: 0 0 10px; font-size: 16px; }
   dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   dialog p { color: var(--dim); margin: 6px 0; }
+  #convDlg { width: min(520px, 94vw); }
+  #convDlg .row { grid-template-columns: 70px 1fr; }
+  .cbar { height: 10px; background: var(--field); border-radius: 5px; overflow: hidden; margin-top: 12px; }
+  .cbar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  #convMsg:empty { display: none; }
+  .item .badge { font-size: 11px; color: var(--active); border: 1px solid rgba(255,175,41,.5); border-radius: 3px; padding: 0 4px; }
+  .item.draft .name { font-style: italic; color: var(--dim); }
 
   /* phones / narrow windows */
   #menuBtn { display: none; }
@@ -281,13 +288,17 @@
             <div class="row only-model"><label>Model file</label>
               <div class="inl"><span class="fname" id="modelName">No file chosen</span><button id="modelPick">Choose…</button></div></div>
             <div class="row only-video"><label>Video file</label>
-              <div class="inl"><span class="fname" id="videoName">No video chosen</span><button id="videoPick">Choose…</button></div></div>
+              <div class="inl"><span class="fname" id="videoName">No video chosen</span><button id="videoPick">Choose…</button>
+                <button id="videoLighter" hidden title="Convert to a smaller MP4 that plays smoothly on phones">Make lighter…</button></div></div>
             <div class="row"><label>Name</label><input type="text" id="nameIn" placeholder="e.g. Dragon" /></div>
             <div class="row"><label>QR key</label><input type="text" id="keyIn" placeholder="e.g. dragon" autocapitalize="off" autocorrect="off" spellcheck="false" /></div>
             <div class="row"><label>Collection</label><select id="collSel"></select></div>
             <div class="row only-model"><label>Animation</label><input type="text" id="animIn" placeholder="empty = first, or a name/number" /></div>
+            <div class="row"><label></label><label title="Save unfinished work: drafts are kept here but not shown in the AR viewer">
+              <input type="checkbox" id="draftChk" /> Draft – save without publishing</label></div>
             <p class="note only-model">.glb (best) or .fbx. For .fbx, embed textures when exporting.</p>
-            <p class="note only-video">.mp4 (H.264), 720p, 2–4 Mbit/s and under ~30 MB plays smoothly on phones (max 50 MB).</p>
+            <p class="note only-video">.mp4 (H.264), 720p, 2–4 Mbit/s and under ~30 MB plays smoothly on phones (max 50 MB).
+              .mov files and big videos can be converted here (Chrome / Edge).</p>
           </div>
           <div class="panel"><h3>Trigger picture <span style="color:var(--dim);font-weight:400">(optional)</span></h3>
             <div class="row"><label>Picture</label>
@@ -374,6 +385,18 @@
   <div class="btns"><button id="sPassword">Change password…</button><span style="flex:1"></span><button id="sCancel">Cancel</button><button id="sSave" class="primary">Save</button></div>
 </dialog>
 
+<dialog id="convDlg">
+  <h2>Make a light MP4 for phones</h2>
+  <p id="convInfo"></p>
+  <div class="row" style="margin-top:10px"><label>Quality</label><select id="convQ"></select></div>
+  <div id="convProg" hidden>
+    <div class="cbar"><div id="convBar"></div></div>
+    <p id="convStat"></p>
+  </div>
+  <p id="convMsg"></p>
+  <div class="btns"><button id="convSkip">Use the original</button><span style="flex:1"></span><button id="convCancel">Cancel</button><button id="convGo" class="primary">Convert</button></div>
+</dialog>
+
 <dialog id="askDlg">
   <h2 id="askTitle"></h2>
   <p id="askText"></p>
@@ -409,6 +432,6 @@
   <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7.5" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></symbol>
 </svg>
 
-<script type="module" src="app.js?v=7"></script>
+<script type="module" src="app.js?v=8"></script>
 </body>
 </html>

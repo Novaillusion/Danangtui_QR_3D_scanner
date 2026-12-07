@@ -279,6 +279,9 @@ try {
 } catch (e) {
   console.error('models.json could not be loaded', e);
 }
+// Drafts (saved in the uploader, not finished yet) are not shown in AR.
+const draftKeys = new Set();
+for (const [k, e] of Object.entries(config.models || {})) if (!e || e.draft) { draftKeys.add(k); delete config.models[k]; }
 
 // Which models.json entry does this QR text point at? Accepts "<baseUrl>?m=<key>" or just "<key>".
 function keyFromText(text) {
@@ -1031,7 +1034,12 @@ function onCodeText(text) {
     clearModel();
     setStatus('Point the camera at the picture to see this content', false);
   } else if (key) showModelFor(key);
-  else { clearModel(); setStatus('This QR code is not linked to anything', false); }
+  else {
+    clearModel();
+    let draft = false;
+    try { const m = new URL(text.trim()).searchParams.get('m'); draft = draftKeys.has(m); } catch { draft = draftKeys.has(text.trim()); }
+    setStatus(draft ? 'This content is not published yet' : 'This QR code is not linked to anything', false);
+  }
 }
 
 function onPictureFound(key) {
